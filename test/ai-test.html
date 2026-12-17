@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba del motor de IA</title>
+<style>body{font-family:sans-serif;background:#111;color:#eee;padding:16px} .r{display:flex;gap:12px;align-items:center;margin:6px 0} img{width:96px;height:96px;object-fit:cover}</style>
+</head>
+<body>
+<h1>Prueba del motor de IA (CLIP local)</h1>
+<pre id="log"></pre>
+<div id="out"></div>
+<script type="module">
+import { init, analyze } from "/ext/ai-engine.js";
+const log = (t) => (document.getElementById("log").textContent += t + "\n");
+window.__result = null;
+
+function canvasImg(draw) {
+  const c = document.createElement("canvas"); c.width = 400; c.height = 400;
+  const x = c.getContext("2d"); draw(x); return c.toDataURL("image/jpeg", 0.9);
+}
+const chat = canvasImg((x) => {
+  x.fillStyle = "#ece5dd"; x.fillRect(0, 0, 400, 400);
+  x.fillStyle = "#075e54"; x.fillRect(0, 0, 400, 50); x.fillStyle = "#fff"; x.font = "20px sans-serif"; x.fillText("Mamá ❤️  en línea", 50, 32);
+  const msgs = [["Hola mijo, ya comiste?", 0], ["Sí ma, ya almorcé", 1], ["Bueno, me avisas cuando llegues", 0], ["Listo 👍", 1], ["Te mando la foto del recibo", 0]];
+  msgs.forEach(([t, me], i) => { x.fillStyle = me ? "#dcf8c6" : "#fff"; const w = 250; const left = me ? 140 : 10; x.fillRect(left, 70 + i * 62, w, 46); x.fillStyle = "#111"; x.font = "16px sans-serif"; x.fillText(t, left + 10, 98 + i * 62); });
+});
+const doc = canvasImg((x) => {
+  x.fillStyle = "#fff"; x.fillRect(0, 0, 400, 400); x.fillStyle = "#222"; x.font = "bold 22px serif"; x.fillText("FACTURA DE VENTA No. 00123", 30, 40);
+  x.font = "15px monospace"; for (let i = 0; i < 16; i++) x.fillText(`Item ${i + 1} ........ $ ${(i * 3517) % 90000}`, 30, 80 + i * 19);
+});
+
+async function toDataUrl(url) {
+  const b = await fetch(url).then((r) => r.blob());
+  return new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+}
+
+(async () => {
+  try {
+    let t = performance.now();
+    await init({ wasmPaths: "/ext/lib/", onProgress: (p) => { if (p.status === "done") log("descargado " + p.file); } });
+    log(`modelo listo en ${((performance.now() - t) / 1000).toFixed(1)} s`);
+    const images = [
+      { id: "chat", dataUrl: chat },
+      { id: "factura", dataUrl: doc },
+      { id: "carro (picsum 1071)", dataUrl: await toDataUrl("https://picsum.photos/id/1071/400/400") },
+      { id: "paisaje (picsum 10)", dataUrl: await toDataUrl("https://picsum.photos/id/10/400/400") },
+      { id: "persona (picsum 64)", dataUrl: await toDataUrl("https://picsum.photos/id/64/400/400") },
+    ];
+    t = performance.now();
+    const res = await analyze(images);
+    const ms = (performance.now() - t) / images.length;
+    log(`análisis: ${ms.toFixed(0)} ms por foto`);
+    for (const r of res) {
+      const im = images.find((i) => i.id === r.id);
+      const row = document.createElement("div"); row.className = "r";
+      row.innerHTML = `<img src="${im.dataUrl}"><div><b>${r.id}</b><br>${r.error || `nitidez ${r.sharp} · brillo ${r.bright} · vector de ${r.emb.length}`}</div>`;
+      document.getElementById("out").append(row);
+    }
+    window.__result = { msPerImage: Math.round(ms), res: res.map((r) => ({ id: r.id, sharp: r.sharp, bright: r.bright, dim: r.emb && r.emb.length, err: r.error })) };
+  } catch (e) {
+    log("ERROR " + e.message); window.__result = { error: e.message };
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Swipe Fotos",
+  "version": "0.4.1",
+  "description": "Revisa los resultados de búsqueda de Google Fotos uno por uno (← eliminar, ↑ conservar), con IA local que sugiere la basura. Nunca borra nada por sí sola.",
+  "permissions": ["storage", "unlimitedStorage", "offscreen"],
+  "host_permissions": ["https://photos.google.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://photos.google.com/*"],
+      "js": ["learn.js", "content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "icons": { "128": "icon128.png" }
+}

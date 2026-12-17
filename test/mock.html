@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Google Fotos (simulado)</title>
+<style>
+  body { margin: 0; font-family: sans-serif; overflow: hidden; }
+  header { height: 56px; display: flex; align-items: center; gap: 16px; padding: 0 16px; border-bottom: 1px solid #ddd; }
+  #scroller { position: absolute; top: 57px; bottom: 0; left: 0; right: 0; overflow-y: auto; }
+  #inner { position: relative; }
+  .tile { position: absolute; width: 190px; height: 142px; }
+  .tile a { display: block; width: 100%; height: 100%; }
+  .tile a div { width: 100%; height: 100%; background-size: cover; }
+  .tile [role=checkbox] { position: absolute; top: 4px; left: 4px; width: 22px; height: 22px; border-radius: 50%; background: #fff8; border: 2px solid #fff; cursor: pointer; }
+  .tile [role=checkbox][aria-checked=true] { background: #1a73e8; }
+  #oldpage { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <b>Google Fotos (simulado)</b>
+  <span id="selcount">0 seleccionados</span>
+  <button id="trash" aria-label="Mover a la papelera">🗑 Papelera</button>
+</header>
+<!-- Página anterior oculta (Google Fotos deja el DOM de otras vistas): debe ignorarse -->
+<div id="oldpage"><div class="tile"><a href="./photo/OCULTA1"><div style="background-image:url('/googleusercontent/999=w10')"></div></a><div role="checkbox" aria-checked="false"></div></div></div>
+<div id="scroller"><div id="inner"></div></div>
+<script>
+  const N = +(new URLSearchParams(location.search).get("n") || 300), COLS = 5, W = 196, H = 148;
+  const sel = new Set();
+  window.__trashClicks = 0;
+  window.__keyEvents = [];
+  document.getElementById('trash').onclick = () => { window.__trashClicks++; console.log('TRASH CLICKED'); };
+  // Atajo peligroso de Google Fotos: "#" borra. Registramos cualquier tecla que llegue a la página.
+  document.addEventListener('keydown', e => window.__keyEvents.push(e.key));
+  const inner = document.getElementById('inner');
+  const sc = document.getElementById('scroller');
+  inner.style.height = Math.ceil(N / COLS) * H + 'px';
+  function render() {
+    // Virtualización: solo existen en el DOM las filas visibles (+1)
+    const first = Math.max(0, Math.floor(sc.scrollTop / H) - 1);
+    const last = Math.min(Math.ceil(N / COLS), Math.ceil((sc.scrollTop + sc.clientHeight) / H) + 1);
+    inner.innerHTML = '';
+    for (let r = first; r < last; r++) for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c; if (i >= N) break;
+      const id = 'AF1Qip' + String(i).padStart(4, '0');
+      const t = document.createElement('div'); t.className = 'tile';
+      t.style.top = r * H + 'px'; t.style.left = c * W + 'px';
+      t.innerHTML = `<a href="./search/carros/photo/${id}" aria-label="${i % 10 === 0 ? 'Video' : 'Foto'} - Horizontal - ${i}"><div style="background-image:url('/googleusercontent/${i}=w258-h193-no?authuser=0')"></div></a>` +
+        `<div role="checkbox" aria-label="Seleccionar" aria-checked="${sel.has(id)}"></div>`;
+      t.querySelector('[role=checkbox]').onclick = (e) => {
+        sel.has(id) ? sel.delete(id) : sel.add(id);
+        e.target.setAttribute('aria-checked', sel.has(id));
+        document.getElementById('selcount').textContent = sel.size + ' seleccionados';
+      };
+      inner.append(t);
+    }
+  }
+  sc.addEventListener('scroll', () => setTimeout(render, 50));
+  render();
+  window.__selected = sel;
+</script>
+</body>
+</html>

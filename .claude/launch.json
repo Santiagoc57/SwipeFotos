@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "mock-google-fotos",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["test/mock_server.py"],
+      "port": 8765
+    }
+  ]
+}
