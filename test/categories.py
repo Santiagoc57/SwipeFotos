@@ -139,6 +139,22 @@ const open=async (initial,scope="test")=>{
   one(".sc-card-info .sf-ai").click();await tick();await tick();await tick();
   check(count(".sc-photo")===2&&one(".sc-reference")&&!one('[data-id="pic0"]'),"similar");
   await open("all","first");
+  check(one(".sc-card-info .sf-ai"),"photo actions available");
+  let released=false;
+  window.SwipeDigUp={connect:()=>({
+    call:async(op,{id})=>{check(op==="similar"&&id==="pic0","lookup");return {indexed:true,ids:["pic0","pic11","pic8","pic12","pic13"]}},
+    close:()=>{released=true}
+  })};
+  SwipeGroups.important=async()=>[["important",{ids:["pic8"]}]];
+  decisions.pic12="del";
+  rows[13].changedMedia=true;
+  one(".sc-card-info .sf-ai").click();await tick();await tick();await tick();
+  check(released&&one(".sc-reference").textContent.includes("DigUp · Similitud visual"),"visual lookup");
+  check(count(".sc-photo")===3&&one('[data-id="pic11"]')&&!one('[data-id="pic8"]')&&
+    !one('[data-id="pic12"]')&&!one('[data-id="pic13"]'),"visual match and exact copies only");
+  delete rows[13].changedMedia;
+  SwipeGroups.important=async()=>[];
+  await open("all","first");
   fail=true;fill(".sc-omit","error");await tick();await tick();
   check(one(".sf-filter-message").textContent.includes("no pudo guardar"),"failed write");
   // Chrome virtual time can skip animation frames. Drive the same paint callbacks deterministically.
@@ -163,7 +179,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for width in (390,1280):
         r = subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless",
             "--no-first-run", "--disable-extensions", "--disable-background-networking", "--disable-sync",
-            "--user-data-dir="+tmp+"/chrome", "--virtual-time-budget=3000", f"--window-size={width},840",
+            "--user-data-dir="+tmp+"/chrome", "--virtual-time-budget=4000", f"--window-size={width},840",
             "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=35)
         assert "<title>PASSED</title>" in r.stdout, r.stdout.split("<title>")[-1][:170]
         print("Category queries, dates, groups, exclusions, swipe and bulk scope OK",width)

@@ -178,8 +178,11 @@ try{
  assert.equal(await run('document.querySelectorAll(".st-card.sf-picked").length'),1);
  assert.equal(await run('document.querySelector(".sf-picked-similar").hidden'),false);
  await snap("referencia");
- await realClick(".sf-picked-similar");await until("Fotos similares");
+ await realClick(".sf-picked-similar");await until("Fotos similares");await until("DigUp · Similitud visual");
  assert.ok(await run('!!document.querySelector(".sc-reference")'));
+ await until("Buscar con DigUp");
+ assert.ok(await run('!!document.querySelector(".sc-gallery .sc-photo")'),"Expected a matching photo");
+ await snap("similares");
  await back();await until("Sugerencias");await until("1 seleccionada");
  await realClick(".sf-clear-selection");
  const coords=await run('(()=>{const cards=document.querySelectorAll(".st-preview img");const a=cards[0].getBoundingClientRect(),b=cards[1].getBoundingClientRect();return {x:a.x+55,y:a.y+65,x2:b.x+95}})()');
@@ -532,7 +535,7 @@ try{
    await click("Volver al centro");await until("Vista general");
    await run('document.querySelector(".sf-input").value="factura"');await click("Explorar índice");await until("6 visibles");
    await run('document.querySelector(".sf-result:has(.sf-similar) .sf-pick:enabled").click()');await until("1 seleccionada");
-   await run('document.querySelector(".sf-picked-similar").click()');await until("Fotos similares");
+   await run('document.querySelector(".sf-picked-similar").click()');await until("Fotos similares");await until("DigUp · Similitud visual");
    assert.ok(await run('!!document.querySelector(".sc-reference")'));
    await back();await until("6 visibles");
    console.log("DigUp grid select all, locks, reversible multi-select, Escape, local bin, similar and restore OK");

@@ -29,6 +29,12 @@ assert.equal(ins.rank(rows,rows.slice(20),[],ctx,false).trained,0);
 assert.equal(ins.rank(rows.slice(0,12),[],[],ctx).trained,0);
 assert.equal(ins.similar(rows[0],rows).length,61);
 assert.equal(ins.similar(rows[0],rows).some(i=>i.id==="id0"||i.id==="id1"),false);
+// A match can differ in color and framing. Text context can only reorder hits.
+const exact={id:"copy",fp:rows[0].fp};
+const hits=ins.related(rows[0],[...rows,exact],["id0","id2","id1","absent","copy","id1"],
+  new Map([["id1",1],["id3",0],["absent",3]]));
+assert.deepEqual(Array.from(hits,x=>x.id),["copy","id1","id2"]);
+assert.deepEqual(Array.from(ins.related(rows[0],rows,["id2","id1"]),x=>x.id),["id2","id1"]);
 (async()=>{
   const a=groups.prefix("A")+"p",b=groups.prefix("A")+"q";
   data[groups.alertKey("A")]=[a,b];

@@ -150,6 +150,24 @@ const SwipeInsights=(()=>{
     return added;
   }
   // Compare the existing 8x8 brightness differences and RGB samples locally.
+  // A previous text search may boost a visual match, never add a result by itself.
+  function related(reference,items,ids,context){
+    const byId=new Map(items.map(it=>[it.id,it]));
+    byId.delete(reference.id);
+    const digest=reference.fp?.digest;
+    const exact=digest?items.filter(it=>it.id!==reference.id&&it.fp?.digest===digest):[];
+    const matches=[];
+    for(const [rank,id] of ids.entries()){
+      const it=byId.get(id);
+      if(!it)continue;
+      byId.delete(id);
+      if(digest&&it.fp?.digest===digest)continue;
+      const topic=context?.get(id);
+      const score=1/(60+rank)+(topic<160?0.8/(60+topic):0);
+      matches.push({it,score});
+    }
+    return exact.concat(matches.sort((a,b)=>b.score-a.score).map(m=>m.it));
+  }
   function similar(reference,items){
     const a=reference.fp;
     if(!a)return [];
@@ -215,6 +233,6 @@ const SwipeInsights=(()=>{
     const top=rated.sort((a,b)=>b.value-a.value).slice(0,100);
     return {signals,items:top.map(r=>r.it),why:new Map(top.map(r=>[r.it.id,r.reason])),trained:model?data.length:0};
   }
-  return {similar,dayPlan,rank,stamp,plain,score,best,prepare,match,documentKind,kinds,rules,protect,key,read,exclusionTest,exclusions,saveExclusions,addLocks};
+  return {similar,related,dayPlan,rank,stamp,plain,score,best,prepare,match,documentKind,kinds,rules,protect,key,read,exclusionTest,exclusions,saveExclusions,addLocks};
 })();
 if(typeof module!=="undefined")module.exports=SwipeInsights;

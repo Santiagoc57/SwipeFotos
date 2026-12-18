@@ -104,7 +104,7 @@ const SwipeCenter = (() => {
         }
         if(initial){
           const key=initial;initial="";
-          if(key.reference)return showSimilar(key.reference,key.returnTo);
+          if(key.reference)return showSimilar(key.reference,key.returnTo,items,key.context);
           if(key==="bin")return localBin();
           if(key==="verify")initial=key;
           if(categories[key]?.length)return review(key);
@@ -618,14 +618,49 @@ const SwipeCenter = (() => {
         task("quick","burst","Limpieza rápida",quick.trained?"Según tus decisiones":"Copias, memes y baja calidad",quick.items,quick.why)),settings);
     }
 
-    function showSimilar(it,returnTo=home,pool=items){
-      const list=SwipeInsights.similar(it,pool.filter(i=>i.preview&&decisions[i.id]!=="del"));
-      const title="Fotos similares";screen.onscroll=null;
+    async function showSimilar(it,returnTo=home,pool=items,context=null){
+      const title="Fotos similares",detail=note("Comparando con tu índice local…");
+      detail.setAttribute("role","status");
       const reference=h("div",{class:"sc-reference"},h("img",{alt:"Foto de referencia",src:it.preview}),
-        h("span",{},h("b",{},"Foto de referencia"),note("Por color y composición · "+fmt(list.length)+" coincidencias en el índice")));
+        h("span",{},h("b",{},"Foto de referencia"),detail));
+      let conn,cancelled=false;
+      const current=()=>!cancelled&&live()&&reference.isConnected;
+      const cancel=next=>()=>{cancelled=true;conn?.close();next();};
+      screen.onscroll=null;
+      screen.replaceChildren(head(title,cancel(returnTo),cancel(close)),reference);
+      screen.scrollTop=0;
+      const important=await SwipeGroups.important(scope).catch(()=>null);
+      if(!current())return;
+      if(!important||important.some(([,g])=>!g?.ids?.length)){
+        detail.textContent="Revisa tus grupos importantes antes de buscar similares.";
+        return;
+      }
+      const members=new Set(important.flatMap(([,g])=>g.ids));
+      const candidates=pool.filter(i=>i.id!==it.id&&i.preview&&!i.unavailable&&!i.refreshPreview&&!i.changedMedia&&
+        i.location!=="trash"&&!members.has(i.id)&&!locked.has(i.id)&&!excluded?.matches(i)&&
+        decisions[i.id]!=="del"&&!ctx.marked[i.id]&&!held.has(i.id)&&!inProgress.has(i.id));
+      let result;
+      try{
+        conn=SwipeDigUp.connect(scope);
+        result=await conn.call("similar",{id:it.id});
+      }catch{
+        // Offline or an older native host. Keep the thumbnail comparison available.
+      }finally{conn?.close();}
+      if(!current())return;
+      let list,method;
+      if(result?.indexed){
+        list=SwipeInsights.related(it,candidates,result.ids,context);
+        method="DigUp · Similitud visual";
+      }else{
+        list=SwipeInsights.similar(it,candidates);
+        method=result?"Referencia sin indexar":"DigUp no disponible";
+        if(it.fp)method+=" · Solo color y composición";
+      }
+      detail.textContent=method+" · "+fmt(list.length)+(list.length===1?" coincidencia":" coincidencias");
       if(!list.length){
-        screen.replaceChildren(head(title,returnTo),reference,note("No encontramos otras fotos parecidas entre las miniaturas analizadas."));
-        screen.scrollTop=0;return;
+        screen.append(note(result?.indexed?"No hay fotos parecidas disponibles con estas condiciones. Prueba otra referencia.":
+          result?"Indexa la página de esta foto en DigUp y vuelve a intentarlo.":"Comprueba la conexión con el complemento de DigUp en este Mac."));
+        return;
       }
       return review("similar",{title,list,reference,returnTo});
     }
@@ -778,11 +813,11 @@ const SwipeCenter = (() => {
         const available=dup?0:visibleRows.filter(it=>canPick(it.id)).length;
         pickAll.title="Seleccionar los "+fmt(available)+" resultados disponibles, también los que faltan por mostrar";
         function findRelated(it){
-          if(!active()||!it?.fp)return;
+          if(!active()||!it?.preview)return;
           if(draft.size){status.textContent="Guarda los cambios antes de buscar.";return;}
           const previous={...options,query:q.value,local:memory.local(),expanded:details.open,position:screen.scrollTop,loaded,ranking:visualRanking};
           const revision=JSON.stringify(ctx.history);
-          showSimilar(it,()=>revision===JSON.stringify(ctx.history)?review(key,previous):home());
+          showSimilar(it,()=>revision===JSON.stringify(ctx.history)?review(key,previous):home(),items,visualRanking);
         }
         const referenceItem=()=>picked?.size===1?visibleRows.find(i=>picked.has(i.id)):null;
         const similarPick=btn([icon("search"),"Buscar similares"],()=>findRelated(referenceItem()),"sf-ai sf-picked-similar");
@@ -837,7 +872,7 @@ const SwipeCenter = (() => {
           tally.textContent=selected?fmt(selected)+" de "+fmt(visibleRows.length)+" seleccionadas":counter;
           tally.closest(".sf-results-tools")?.classList.toggle("flow-active",!!selected||!!draft.size);
           bulk.hidden=cancel.hidden=!selected;
-          similarPick.hidden=selected!==1||!referenceItem()?.fp||!!draft.size;
+          similarPick.hidden=selected!==1||!referenceItem()?.preview||!!draft.size;
           pickAll.hidden=!available||selected===available;
           if(swipe)swipe.hidden=!!selected;
           if(selection)for(const node of tiles())paintPick(node);
@@ -899,7 +934,7 @@ const SwipeCenter = (() => {
             target: "_blank", rel: "noopener noreferrer", title: "Abrir en Google Fotos" },
             it.preview ? h("img", { src: it.preview, loading: "lazy", alt: "Abrir foto en Google Fotos" }) :
               h("span",{class:"sc-missing"},"Abrir en Google Fotos"));
-          const related=it.fp?btn("Buscar similares",()=>{
+          const related=it.preview?btn("Buscar similares",()=>{
             if(picked?.size&&!picked.has(it.id)){status.textContent="Desmarca la selección para cambiar de referencia.";return;}
             findRelated(it);
           },"sf-ai"):null;

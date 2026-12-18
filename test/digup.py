@@ -21,6 +21,8 @@ def sample(key, color):
         d.ellipse((35, 35, 285, 285), fill=color)
     elif key == "square":
         d.rectangle((35, 35, 285, 285), fill=color)
+    elif key == "shifted":
+        d.rectangle((80, 50, 300, 270), fill=color)
     else:
         d.polygon([(160, 24), (32, 280), (288, 280)], fill=color)
     f = io.BytesIO()
@@ -64,6 +66,14 @@ with tempfile.TemporaryDirectory() as folder:
                 with sqlite3.connect(Path(folder) / "digup.sqlite") as db:
                     db.executemany("INSERT INTO photos SELECT account,source,?,vector FROM photos WHERE id='square'",
                                    [(f"copy{n}",) for n in range(250)])
+                    db.execute("INSERT INTO photos SELECT ?,source,'foreign',vector FROM photos WHERE id='square'", ("b"*64,))
+                    db.execute("INSERT INTO photos SELECT account,source||'#audio:0','voice',vector FROM photos WHERE id='square'")
+                assert not call("similar", id="square", scope="b"*64)["indexed"]
+                assert not call("similar", id="unknown")["indexed"]
+                hits = call("similar", id="square")
+                assert hits["indexed"] and set(hits["ids"]) == {f"copy{n}" for n in range(250)}
+                with sqlite3.connect(Path(folder) / "digup.sqlite") as db:
+                    db.execute("DELETE FROM photos WHERE id='voice'")
                 ids = []
                 while True:
                     page = call("search", text="un cuadrado azul", offset=len(ids))
@@ -71,6 +81,8 @@ with tempfile.TemporaryDirectory() as folder:
                     if not page["more"]:
                         break
                 assert len(ids) == len(set(ids)) == 253
+                assert call("index", items=[sample("shifted", "blue")])["indexed"] == ["shifted"]
+                assert "square" in call("similar", id="shifted")["ids"]
                 assert call("clear")["count"] == call("status")["count"] == 0
         finally:
             proc.stdin.close()

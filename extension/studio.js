@@ -455,7 +455,7 @@ const SwipeStudio=(()=>{
       const selectedPhoto=()=>picked.size===1?loaded().find(it=>picked.has(it.id)):null;
       const related=btn([icon("search"),"Buscar similares"],()=>{
         const it=selectedPhoto();
-        if(blocked()||!it?.fp||!available(it.id))return;
+        if(blocked()||!it?.id||!available(it.id))return;
         const matchesFilters=matcher.test({...prefs,exclude:[prefs.exclude,plan.exclude].filter(Boolean).join(",")});
         const eligible=localTest({safe:plan.safe},smart);
         const allowed=visualOmissions(plan).length?new Set(results.map(i=>i.id)):null;
@@ -465,7 +465,7 @@ const SwipeStudio=(()=>{
         const pool=(smart.similarPool||source).filter(i=>available(i.id)&&matchesFilters(i)&&eligible(i)&&
           (!allowed||allowed.has(i.id))&&(!caution.checked||!smart.memoriesById.has(i.id))&&
           (!skipTrips||!sets.events?.has(i.id))&&(!skipDocs||!SwipeFilters.isDocument(i)));
-        ui.showSimilar(it,resume(),pool);
+        ui.showSimilar(it,resume(),pool,plan.text?ranked:null);
       },"sf-ai sf-picked-similar");
       const analyze=h("button",{type:"button",class:"sf-btn sf-ai st-analyze",hidden:true,onclick:e=>{
         if(e.isTrusted&&!blocked()&&picked.size&&picked.size<=4)advice(loaded().filter(it=>picked.has(it.id)));
@@ -488,8 +488,8 @@ const SwipeStudio=(()=>{
         next.hidden=above.hidden=shown>=results.length;
         next.title=above.title="Cargar "+num(Math.min(24,results.length-shown))+" más";
         related.hidden=n!==1||!ui.showSimilar;
-        related.disabled=!related.hidden&&!selectedPhoto()?.fp;
-        related.title=related.disabled?"Analiza esta miniatura para buscar similares":"Buscar por color y composición en este Mac";
+        related.disabled=!related.hidden&&!selectedPhoto()?.id;
+        related.title="Buscar por contenido visual con DigUp en este Mac";
         analyze.hidden=!n||n>4;
         launch.hidden=!!n;cancel.hidden=send.hidden=!n;
         send.textContent="A papelera local ("+num(n)+")";

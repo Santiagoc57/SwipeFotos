@@ -1035,7 +1035,7 @@
       back: fromCenter ? showCenter : () => start(),
       canSelect:id=>!locked.has(id)&&!G.m[id]&&dec(id)!=="del",
       sendLocal:(items,origin,live)=>saveDecisions(view,new Map(items.map(it=>[it.id,"del"])),items,false,origin,live),
-      similar:(it,text)=>showCenter(null,{reference:it,returnTo:()=>showDigUp(text,fromCenter)}),
+      similar:(it,text,context)=>showCenter(null,{reference:it,context,returnTo:()=>showDigUp(text,fromCenter)}),
       decision:dec, openBin:()=>showCenter(null,"bin"), headerBar:(goBack,...actions)=>headerWithHome(()=>showCenter(),goBack,...actions,quit), review:reviewSubset, returnToGrid:backFromSwipe,
     });
   }

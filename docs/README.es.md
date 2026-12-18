@@ -5,7 +5,7 @@
 Extensión de Chrome para depurar resultados de búsqueda de Google Fotos foto por foto.
 La confirmación es manual por defecto. Puedes autorizar el traslado automático de una cola concreta. Swipe Fotos nunca vacía la papelera de Google.
 
-## Swipe Fotos 2.5.0
+## Swipe Fotos 2.5.1
 
 **Inicio** y **Sugerencias** tienen un solo botón **Buscar**. Prueba «gato entre 2021 y 2024». Pulsa Enter para combinar reglas locales con DigUp en los pendientes elegibles. Si alguna condición parece ambigua, puedes seguir en local o pulsar **Ver propuesta con OpenAI**. Revisa el texto y el presupuesto. Solo **Enviar a OpenAI** comparte la consulta que estás viendo. Comprueba los filtros antes de aplicarlos.
 
@@ -15,7 +15,7 @@ Prueba «De mis viajes conserva los mejores momentos» para ordenar viajes y eve
 
 La reserva de USD 0,01 por consulta se ajusta al consumo que devuelve la API. El contador orientativo y los intentos se comparten entre perfiles de un mismo usuario de macOS. Si agotas el presupuesto o se interrumpe la conexión, sigue en local.
 
-Haz clic directamente en una foto para marcarla o desmarcarla. Arrastra sobre las miniaturas para seleccionar un rectángulo, o usa Mayús + clic para marcar un intervalo. Si empiezas el arrastre sobre una foto marcada, quitarás las que cubras. Amplía con la lupa de la esquina o Espacio. En Sugerencias, DigUp y las categorías con selección, elige una foto analizada y pulsa **Buscar similares**. Se comparan color y composición en tu Mac. La referencia queda fuera de las coincidencias.
+Haz clic directamente en una foto para marcarla o desmarcarla. Arrastra sobre las miniaturas para seleccionar un rectángulo, o usa Mayús + clic para marcar un intervalo. Si empiezas el arrastre sobre una foto marcada, quitarás las que cubras. Amplía con la lupa de la esquina o Espacio. En Sugerencias, DigUp y las categorías con selección, elige una foto y pulsa **Buscar similares**. DigUp compara el contenido visual en tu Mac. Si vienes de una búsqueda, se da prioridad a las coincidencias que también encajan con el tema. La referencia queda fuera de las coincidencias.
 
 En **Sugerencias** se cargan hasta 24 miniaturas más al acercarte al final. **Solo fotos** es la vista inicial. Pulsa **Detalles** para elegir categoría, fecha, tamaño, prioridad, motivo personal, Revisar o Explicar con IA. Cierra las opciones con **Listo** o Esc. El icono de ajustes vuelve a abrirlas. Chrome recuerda la vista y los campos por cuenta. **Explicar con IA** solo envía una miniatura a OpenAI cuando pulsas ese botón y confirmas la consulta. Puede tener coste.
 
@@ -58,7 +58,7 @@ Pulsa el logo **Swipe Fotos** para volver al panel principal. Si estás editando
 - **Inicio → Personas importantes y aprendizaje** permite activar o desactivar la personalización de la limpieza rápida. A partir de 8 fotos conservadas y 8 descartadas con análisis visual, usa hasta 1.000 decisiones recientes de cada clase en esta cuenta. Compara categoría, nitidez, luz y formato en el Mac. Omite fotos bloqueadas y decisiones con motivo automático. Las sugerencias no cambian tus decisiones.
 - **Personas importantes** utiliza los grupos que tú elijas. Para añadir uno, abre la persona en Google Fotos y pulsa **Revisar → Guardar como filtro**. Luego marca su nombre en Inicio y pulsa **Guardar ajustes**. Quedará fuera de las dos tandas sugeridas y recibirás un aviso al descartar coincidencias o preparar una cola. Cancelar deja el borrador sin guardar. El aviso depende de los identificadores guardados en el grupo y puede omitir fotos que Google aún no haya agrupado. Para bloquear el descarte usa **Exclusiones permanentes**.
 - **Filtros y exclusiones → ★ Perfiles de filtros** guarda los criterios compartidos por nombre. Prueba «Familia» con dos personas incluidas o «Limpieza segura» sin capturas ni documentos. Elige el perfil en **Mis perfiles** para recuperarlo. En DigUp pulsa **Aplicar filtros** para repetir la búsqueda. **Pausar aquí** permite probar cambios en una vista. Borrar un perfil conserva los filtros activos hasta que los limpies. El texto de búsqueda, el orden, los límites de peso y las selecciones temporales quedan fuera del perfil. «Sin personas» se aplica en DigUp.
-- **Buscar similares** se abre desde la lupa al pasar sobre una miniatura de DigUp o desde **•••** en una categoría. Compara colores y composición de las miniaturas analizadas, incluidas portadas de video. Omite la referencia y la papelera. Las coincidencias visuales pueden ser fotos diferentes. Usa la flecha para volver.
+- **Buscar similares** se abre desde la lupa al pasar sobre una miniatura de DigUp o desde **•••** en una categoría. Compara fotos y portadas de video con el índice local de DigUp. Si falta la referencia en el índice o el complemento está desconectado, la comparación se limita al color y la composición cuando hay miniaturas analizadas. Omite la referencia y la papelera. Las coincidencias visuales pueden ser fotos diferentes. Usa la flecha para volver.
 
 ### Historial y espacio recuperado
 

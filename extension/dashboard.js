@@ -394,7 +394,7 @@ const SwipeDashboard=(()=>{
         if(f===verify)b.append(h("span",{class:"db-hold-count",hidden:!pendingCount()},num(pendingCount())));
         return b;
       })),
-      h("div",{class:"db-tail"},control("help","Guía rápida",help,"db-nav"),h("small",{},"Swipe Fotos 2.5.0 · Chrome")));
+      h("div",{class:"db-tail"},control("help","Guía rápida",help,"db-nav"),h("small",{},"Swipe Fotos 2.5.1 · Chrome")));
     if(studio){
       const links=rail.querySelector(".db-links");
       const extra=h("details",{class:"st-nav-extra"},h("summary",{},"Más herramientas"));

@@ -3,7 +3,7 @@
 <p align="center">
   <img alt="Chrome MV3" src="https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white">
   <img alt="Local AI" src="https://img.shields.io/badge/AI-runs%20locally-34A853">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.5.0-blue">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.5.1-blue">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-lightgrey">
 </p>
 
@@ -23,7 +23,7 @@ Manual confirmation is the default. The local bin can move a specific queue to G
 - **Memory across searches**: a photo decided under "cars" is not asked again under "autos".
 - **Stats and backup** of your decisions in `chrome.storage`.
 
-## Chrome 2.5.0
+## Chrome 2.5.1
 
 Suggestions starts in **Solo fotos** and loads up to 24 more items as you scroll. **Detalles** lets you choose which captions and actions appear under each photo. Chrome remembers these settings per account. The selection button covers the loaded cards. Loading another page never extends the selection. Choose **A papelera local** to save a reversible decision.
 
@@ -39,7 +39,7 @@ Recent stops reduce the recommended batch size. **Solo reintentos** isolates rec
 
 Home offers up to 50 pending photos per local day and a short list of up to 100 likely discards. Quick review learns locally from at least eight manual keeps and eight discards with visual analysis. Disable personalization under **Personas importantes y aprendizaje**. Select saved groups there for discard warnings and to omit them from both suggestions. Warnings depend on saved Google Photos group membership. For a hard block use permanent exclusions.
 
-Save reusable, account-specific combinations under **Filtros y exclusiones → Perfiles de filtros**. To find visually similar items, hover over a DigUp thumbnail and click its magnifier, or open the category tile menu. This compares local thumbnail signatures. In the local bin, enable **Sin documentos** to omit detected documents. Review the list, then choose **Mover automáticamente** to authorize only that queue. It only confirms recoverable Google dialogs with a matching count. Missing receipts trigger an ID check in Trash.
+Save reusable, account-specific combinations under **Filtros y exclusiones → Perfiles de filtros**. To find visually similar items, hover over a DigUp thumbnail and click its magnifier, or open the category tile menu. This compares visual embeddings in the local DigUp index and prioritizes matches for the current search. Thumbnail signatures serve as a fallback when the reference or the helper is unavailable. In the local bin, enable **Sin documentos** to omit detected documents. Review the list, then choose **Mover automáticamente** to authorize only that queue. It only confirms recoverable Google dialogs with a matching count. Missing receipts trigger an ID check in Trash.
 
 Shared filters are saved locally per account. Category cards show matching counts. Use **Pausar aquí** for temporary changes and **Recuperar filtros** to resume. Saved groups, review origins, dates, media and text exclusions follow you across views. Decision states stay out of the bin, and visual person detection stays in DigUp. Search queries, selections and drafts are separate.
 
