@@ -33,7 +33,7 @@ const SwipeDashboard=(()=>{
       ));
     }
     function open(k){
-      if(categories[k]?.length)return review(k);
+      if(k==="dup"||categories[k]?.length)return review(k);
       page(labels[k][0],block(note("Todavía no hay coincidencias en esta categoría. Comprueba el avance del análisis en Inicio."),
         ["video","short","document"].includes(k)?btn("Analizar texto y videos",media):null,btn("Volver al panel",home)));
     }
@@ -130,7 +130,7 @@ const SwipeDashboard=(()=>{
           "Activa el reconocimiento local de texto para clasificar tus documentos. Las etiquetas son sugerencias.":"Cada grupo requiere tu revisión. Una sugerencia no cambia tus decisiones."),
         h("div",{class:"sc-cards"},links.map(name=>btn([labels[name][0],h("b",{},num(categories[name].length)),icon("arrow")],()=>open(name),"db-link"))),
         docs?block(title("document","Por tipo"),row(...Object.entries(kinds).map(([kind,t])=>btn(t+" · "+categories.document.filter(i=>i.kind===kind).length,()=>filters({kind}))))):null,
-        row(btn("Analizar texto y videos",media,"sf-primary"),btn("Buscar con filtros",()=>filters())));
+        row(btn("Analizar texto y videos",media,"sf-primary"),video?btn("Videos duplicados",()=>review("dup",{tab:"video"})):null,btn("Buscar con filtros",()=>filters())));
     }
     function disk(full=false){
       const measured=items.filter(i=>i.bytes),sum=list=>list.reduce((n,i)=>n+(i.bytes||0),0);
@@ -394,7 +394,7 @@ const SwipeDashboard=(()=>{
         if(f===verify)b.append(h("span",{class:"db-hold-count",hidden:!pendingCount()},num(pendingCount())));
         return b;
       })),
-      h("div",{class:"db-tail"},control("help","Guía rápida",help,"db-nav"),h("small",{},"Swipe Fotos 2.5.1 · Chrome")));
+      h("div",{class:"db-tail"},control("help","Guía rápida",help,"db-nav"),h("small",{},"Swipe Fotos 2.6.2 · Chrome")));
     if(studio){
       const links=rail.querySelector(".db-links");
       const extra=h("details",{class:"st-nav-extra"},h("summary",{},"Más herramientas"));

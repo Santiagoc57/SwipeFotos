@@ -9,7 +9,7 @@ helpers = source[source.index("  function h(tag,"):source.index("  const brand =
 listener = source[source.index("  if (hasChromeStorage) chrome.storage.onChanged.addListener"):source.index("  async function toggleLock")]
 styles = (ext / "content.css").read_text() + (ext / "dashboard.css").read_text()
 scripts = "\n".join((ext / (name+".js")).read_text() for name in
-                    ["library","sync","insights","batch","filters","selection","studio","flow","center"])
+                    ["library","duplicates","sync","insights","batch","filters","selection","studio","flow","center"])
 html = '<!doctype html><meta charset="utf-8"><style>'+styles+'</style><div class="sf-root"></div><script>'+helpers+scripts+"""
 const root=document.querySelector(".sf-root");
 const rows=Array.from({length:101},(_,i)=>({id:"pic"+i,ocr:i>=90?"Carolina":"",date:"21 may 2021, 07:44",

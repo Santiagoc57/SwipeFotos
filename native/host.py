@@ -314,6 +314,111 @@ def similar(db, where, params, key):
     return {"indexed": True, "ids": [k for _, k in hits[:1000]]}
 
 
+def image_neighbors(records):
+    """Best preceding image for each row. Only keep high-similarity edges."""
+    import ctypes as c
+    if len(records) < 2:
+        return []
+    # Accelerate ships with macOS. Multiply a strip at a time rather than
+    # allocating an N x N matrix or iterating over all pixel pairs in Python.
+    lib = c.CDLL("/System/Library/Frameworks/Accelerate.framework/Accelerate")
+    integer, real, ptr = c.c_int, c.c_float, c.c_void_p
+    multiply = lib.cblas_sgemm
+    multiply.restype = None
+    multiply.argtypes = [integer]*6 + [real, ptr, integer, ptr, integer, real, ptr, integer]
+    maximum = lib.vDSP_maxvi
+    maximum.restype = None
+    maximum.argtypes = [ptr, c.c_long, c.POINTER(real), c.POINTER(c.c_ulong), c.c_ulong]
+    rows = b"".join(data for _, data in records)
+    origin = c.cast(c.c_char_p(rows), ptr).value
+    n = len(records)
+    step = min(256, max(16, 8000000 // n))
+    scores = (real * (step * n))()
+    value, pos = real(), c.c_ulong()
+    pairs = []
+    for start in range(0, n, step):
+        stop = min(start + step, n)
+        # Row-major, A times B transposed. DigUp returns normalized vectors.
+        multiply(101, 111, 112, stop-start, stop, 768, 1,
+                 origin + start*ROW.size, 768, origin, 768, 0, scores, stop)
+        for i in range(max(1, start), stop):
+            maximum(c.byref(scores, (i-start)*stop*c.sizeof(real)), 1, c.byref(value), c.byref(pos), i)
+            if 0.89 <= value.value <= 1.001 and pos.value < i:
+                pairs.append([records[pos.value][0], records[i][0], round(value.value*10000)])
+    return pairs
+
+
+def clip_neighbors(clips):
+    # A scene must match the same instant in the other clip. Covers, audio
+    # and duration alone are insufficient. Ignore partial or dark samples.
+    import bisect
+    clips.sort()
+    durations = [v[0] for v in clips]
+    pairs = []
+    for i, (length, index, frames) in enumerate(clips):
+        best = (0, None)
+        for j in range(bisect.bisect_left(durations, length-min(1.5, length*.025)), i):
+            other, earlier, reference = clips[j]
+            common = frames.keys() & reference.keys()
+            if len(common) < 3:
+                continue
+            scores = sorted(sum(map(float.__mul__, frames[t], reference[t])) for t in common)
+            # Require 3/3, 4/4 or 4/5 independent matches.
+            score = scores[1 if len(scores) == 5 else 0]
+            if 0.89 <= score <= 1.001 and score > best[0]:
+                best = score, earlier
+        if best[1] is not None:
+            pairs.append([best[1], index, round(best[0]*10000)])
+    return pairs
+
+
+def neighbors(db, model, account, msg):
+    # Bound both sides of the native messaging channel. Ordinals refer only
+    # to this request's ordered list, never to another account's records.
+    state = getattr(model, "neighbors", None)
+    if msg.get("start"):
+        state = model.neighbors = {"account": account, "items": []}
+    if not state or state["account"] != account:
+        raise ValueError("Reinicia la comparación.")
+    if "pairs" not in state:
+        chunk = msg.get("items")
+        if not isinstance(chunk, list) or len(chunk) > 10000 or len(state["items"])+len(chunk) > 100000:
+            raise ValueError("Demasiados elementos para comparar.")
+        for key, length in chunk:
+            if length is not None and (type(length) not in (int, float) or not 0 < length < 1e7):
+                raise ValueError("Duración inválida.")
+            state["items"].append((photo_id(key), length))
+        if not msg.get("finish"):
+            return {"pending": True}
+        model.start()
+        positions = {key: i for i,(key, length) in enumerate(state["items"]) if length is None}
+        images = [(positions[key], data) for key, data in db.execute(
+            "SELECT id,vector FROM photos WHERE account=? AND source=?", (account, model.source))
+            if key in positions and data and len(data) == ROW.size]
+        images.sort()
+        prefix = model.source + "#frame:"
+        scenes = {key: (length, i, {}) for i, (key, length) in enumerate(state.pop("items")) if length is not None}
+        if scenes:
+            for key, tag, data in db.execute("SELECT id,source,vector FROM photos WHERE account=? AND source>=? AND source<?",
+                                             (account, prefix, prefix+"~")):
+                if key not in scenes or not data or len(data) != ROW.size:
+                    continue
+                length, _, frames = scenes[key]
+                try:
+                    fraction = float(tag[len(prefix):])/length
+                except ValueError:
+                    continue
+                target = min((.08,.30,.52,.74,.93), key=lambda t: abs(t-fraction))
+                if abs(target-fraction) < .07:
+                    frames[target] = ROW.unpack(data)
+        clips = [entry for entry in scenes.values() if len(entry[2]) >= 3]
+        state.update(images=len(images), videos=len(clips), pairs=image_neighbors(images)+clip_neighbors(clips))
+    page, state["pairs"] = state["pairs"][:20000], state["pairs"][20000:]
+    if not state["pairs"]:
+        model.neighbors = None
+    return dict(images=state["images"], videos=state["videos"], pairs=page, more=bool(state["pairs"]))
+
+
 def handle(db, model, msg):
     account = msg["scope"]
     if not re.fullmatch("[0-9a-f]{64}", account):
@@ -327,6 +432,8 @@ def handle(db, model, msg):
         return advisor.handle(msg,DIRECTORY)
     if op != "search":
         model.ranking = None
+    if op == "neighbors":
+        return neighbors(db, model, account, msg)
     if op.startswith("vault"):
         return vault(model, account, msg)
     if op in ("dump", "restore"):

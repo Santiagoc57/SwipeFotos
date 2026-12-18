@@ -919,3 +919,63 @@
 .sf-root .st-card .st-zoom svg{width:17px;height:17px}
 .sf-root .sf-picked-similar{display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .sf-root .sf-picked-similar svg{width:17px;height:17px}
+
+/* Duplicados globales */
+.sf-root .sd-controls,.sf-root .sd-settings,.sf-root .sd-summary,.sf-root .sd-tabs{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap
+}
+.sf-root .sd-controls{justify-content:space-between;margin:16px 0 10px}
+.sf-root .sd-tabs{padding:5px;border-radius:16px;background:var(--wash);gap:4px;max-width:100%}
+.sf-root .sd-tabs .sd-tab{border:1px solid transparent;background:transparent;color:var(--muted);font-size:13px;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:12px;min-height:40px;padding:6px 10px;box-shadow:none}
+.sf-root .sd-tab svg{width:16px;flex-shrink:0;color:var(--tone)}
+.sf-root .sd-tab[data-kind=exact]{--tone:#008466}
+.sf-root .sd-tab[data-kind=near]{--tone:#2555ef}
+.sf-root .sd-tab[data-kind=visual]{--tone:#8552cc}
+.sf-root .sd-tab[data-kind=video]{--tone:#bd570e}
+.sf-root .sd-tab b{background:color-mix(in srgb,var(--tone) 10%,transparent);color:var(--tone);border-radius:9px;font-size:12px;padding:2px 6px}
+.sf-root .sd-tabs .sd-tab:hover,.sf-root .sd-tabs .sd-tab[aria-pressed=true]{background:white;color:var(--ink);border-color:var(--line);box-shadow:0 2px 6px #1439790c}
+.sf-root .sd-tabs .sd-tab[aria-pressed=true]{border-color:color-mix(in srgb,var(--tone) 36%,transparent)}
+.sf-root .sd-settings label{display:flex;gap:8px;align-items:center;font-size:13px}
+.sf-root .sd-settings .sd-mode{width:auto;min-height:36px;height:38px;font-size:13px}
+.sf-root .sd-summary .sc-note{margin:0;font-size:13px}
+.sf-root .sd-summary .sf-btn{padding:5px 10px;min-height:32px;font-size:13px}
+.sf-root .sd-message{color:#ae510d;font-size:13px}
+.sf-root .sd-message:empty{display:none}
+.sf-root .sc-compact.sd-near:not(.sc-expanded) .sc-info{display:flex;justify-content:flex-end;margin:0}
+.sf-root .sc-compact.sd-near:not(.sc-expanded) .sc-info .sc-note{display:none}
+@media(max-width:760px){
+ .sf-root .sd-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .sf-root .sd-tabs .sd-tab{white-space:normal;line-height:1.3;padding:6px;font-size:12px;min-height:50px}
+ .sf-root .sd-settings{justify-content:space-between;width:100%}
+ .sf-root .sd-tab svg{display:none}
+}
+@media(prefers-color-scheme:dark){
+ .sf-root .sd-tabs .sd-tab[aria-pressed=true]{outline:2px solid #92acff}
+ .sf-root .sd-tabs .sd-tab svg{color:#bdd3ff}
+}
+.sf-root .sd-near .sc-info{padding-top:10px}
+
+.sf-root .sc-compact:not(.sc-expanded) .sc-photo:has(.sd-play){position:relative}
+.sf-root .sc-compact:not(.sc-expanded) .sc-photo>.sd-play{
+  display:inline-flex;align-items:center;gap:4px;position:absolute;top:7px;left:7px;
+  padding:6px 8px;border-radius:16px;background:#15223cd9;color:white;text-decoration:none;
+  font-size:12px;font-variant-numeric:tabular-nums;line-height:1.2
+}
+.sf-root .sd-play svg{width:15px;height:15px}
+.sf-root .sd-play:is(:hover,:focus-visible){background:#214ce0}
+.sf-root .sc-compact.sc-expanded .sd-play{display:none}
+
+/* Keep the proposal, undo and local save together while reviewing long lists. */
+.sf-root .sc-toolbar .sd-actions{margin:0;gap:8px;max-width:100%}
+.sf-root .sc-toolbar .sd-actions .sf-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;line-height:1.3}
+.sf-root .sd-actions .sf-icon{width:16px;height:16px;flex:none}
+.sf-root .sd-actions .sd-save{font-variant-numeric:tabular-nums}
+.sf-root .sd-actions .sd-suggest .sf-icon{fill:currentColor;stroke-width:1}
+.sf-root .sc-toolbar:has(.sd-actions) .sc-note{flex:0 1 auto;margin:0}
+@media(max-width:840px){
+  .sf-root .sc-toolbar .sd-actions{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sf-root .sd-actions .sd-suggest{grid-column:1/-1}
+  .sf-root .sc-toolbar .sd-actions .sf-btn{white-space:normal;height:100%;padding:6px;min-width:0}
+  .sf-root .sc-toolbar:has(.sd-actions) .sc-note{font-size:12px}
+}

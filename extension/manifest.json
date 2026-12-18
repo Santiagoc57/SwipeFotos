@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Swipe Fotos",
-  "version": "2.5.1",
+  "version": "2.6.2",
   "description": "Organiza Google Fotos con un índice local, búsqueda por texto y revisión de duplicados. Tú decides qué conservar, archivar o eliminar.",
   "permissions": ["storage", "unlimitedStorage", "offscreen", "nativeMessaging", "alarms"],
   "host_permissions": ["https://photos.google.com/*"],
@@ -9,7 +9,7 @@
   "content_scripts": [
     {
       "matches": ["https://photos.google.com/*"],
-      "js": ["learn.js", "library.js", "sync.js", "insights.js", "pump.js", "filters.js", "selection.js", "digup.js", "media.js", "cleanup.js", "studio.js", "flow.js", "dashboard.js", "batch.js", "center.js", "content.js"],
+      "js": ["learn.js", "library.js", "duplicates.js", "sync.js", "insights.js", "pump.js", "filters.js", "selection.js", "digup.js", "media.js", "cleanup.js", "studio.js", "flow.js", "dashboard.js", "batch.js", "center.js", "content.js"],
       "css": ["content.css", "dashboard.css"],
       "run_at": "document_idle"
     }

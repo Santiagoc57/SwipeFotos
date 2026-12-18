@@ -5,7 +5,18 @@
 Extensión de Chrome para depurar resultados de búsqueda de Google Fotos foto por foto.
 La confirmación es manual por defecto. Puedes autorizar el traslado automático de una cola concreta. Swipe Fotos nunca vacía la papelera de Google.
 
-## Swipe Fotos 2.5.1
+## Swipe Fotos 2.6.2
+
+Abre **Inicio → Duplicados globales**. La sensibilidad **Equilibrada** viene activa. **Conservadora** limita los parecidos y **Profunda** amplía la revisión para incluir más recortes y ediciones. La elección se guarda por cuenta. Los contadores de cada pestaña muestran grupos con al menos dos elementos visibles.
+
+- **Exactos** reúne fotos cuyos archivos entregados por Google coinciden al verificar SHA-256. La primera vez puede estar vacío.
+- **Casi idénticos** compara miniaturas y versiones con diferencias de color, compresión o encuadre. Pulsa **Verificar archivos** en el grupo que quieres comprobar.
+- **Visualmente similares** usa el índice de DigUp. Pueden ser momentos distintos. Revisa las propuestas antes de guardarlas.
+- **Videos duplicados** encuentra copias de la misma descarga o clips de duración parecida con al menos tres escenas coincidentes. Para preparar las escenas, pulsa **Analizar videos → Analizar pendientes** y vuelve al panel. El límite de descarga temporal es de 64 MiB por copia. La sugerencia de cuál conservar se basa en la portada. Pulsa ▶ para abrir el video en Google Fotos y comprobar el audio.
+
+En cualquiera de las cuatro pestañas, pulsa **Conservar todas las sugeridas** para preparar todos los grupos del filtro en esa pestaña, incluidos los que faltan por cargar. Las decisiones manuales se conservan. Revisa el borrador, pulsa otra miniatura para cambiar la elegida y usa **Deshacer selección** para recuperar el borrador anterior al lote. **A papelera local** guarda los descartes que se muestran en el contador.
+
+Al terminar de indexar, Chrome programa la comparación local tras un minuto sin incorporaciones. Mientras haya un lote activo, aplaza esa tarea. Al abrir el panel se comprueba si los resultados corresponden al índice actual. Una revisión abierta conserva su borrador. Para leer el índice actualizado guarda tus decisiones y pulsa **Volver a comparar**. No se necesitan consultas a OpenAI. Sin el complemento local se mantienen las coincidencias de miniaturas y las verificaciones guardadas.
 
 **Inicio** y **Sugerencias** tienen un solo botón **Buscar**. Prueba «gato entre 2021 y 2024». Pulsa Enter para combinar reglas locales con DigUp en los pendientes elegibles. Si alguna condición parece ambigua, puedes seguir en local o pulsar **Ver propuesta con OpenAI**. Revisa el texto y el presupuesto. Solo **Enviar a OpenAI** comparte la consulta que estás viendo. Comprueba los filtros antes de aplicarlos.
 
@@ -107,7 +118,7 @@ Abre **Filtros y exclusiones** en Biblioteca, una categoría, el buscador avanza
 - En **Estado y revisiones anteriores** puedes incluir o excluir **Sin revisar**, **Conservar**, **Archivar** y los orígenes registrados. En la papelera eliges por origen. Si incluyes varios orígenes basta con uno. Las condiciones de estado y grupo se suman a ese filtro. Toca una etiqueta para quitarla.
 - Las categorías se filtran al instante. **Ver resultados** pliega el panel. En DigUp pulsa **Aplicar filtros**. Si quieres experimentar sin cambiar tus preferencias, pulsa **Pausar aquí** antes de tocar la goma. Las exclusiones permanentes se gestionan en el panel.
 - En la cuadrícula, selecciona una foto, usa **Mayús + clic** para un rango o arrastra el ratón. **Seleccionar todas** abarca los resultados disponibles del filtro, incluso antes de llegar al final. DigUp limita la selección a lo ya cargado. Al cambiar un filtro se limpia la selección.
-- En las categorías puedes marcar la selección para conservar, archivar o enviar a la papelera local. Revisa el contador y guarda el borrador. Pulsa **•••** en una foto para abrirla, protegerla o cambiar su decisión. En duplicados y ráfagas, pulsa la foto que quieres conservar.
+- En las categorías puedes marcar la selección para conservar, archivar o enviar a la papelera local. Revisa el contador y guarda el borrador. Pulsa **•••** en una foto para abrirla, protegerla o cambiar su decisión. En Exactos, Casi idénticos y Ráfagas, pulsa la foto que quieres conservar.
 
 ### Buscar dentro de una categoría
 
@@ -145,7 +156,7 @@ Pulsa **Iniciar cola** para aprovechar un recorrido compartido. Con más de 500 
 
 1. Abre **Panel → Duplicados**. Desplázate para cargar más grupos. **Mostrar más** también funciona con teclado. La etiqueta **Sugerida** es una propuesta. Toca la mejor foto para marcarla en verde. Las demás candidatas quedan en rojo. Las protegidas y las conservadas previamente se respetan.
 2. Pulsa **•••** para ver cada foto completa, abrirla en Google Fotos, protegerla o cambiar su decisión individual. Dos documentos con el mismo diseño pueden contener datos distintos. Comprueba sus fechas, importes y referencias antes de aceptar una sugerencia.
-3. Pulsa **A papelera local**. En **Papelera local**, pulsa el botón rojo **Eliminar** para revisar el lote. Ahí puedes quitar elementos antes de iniciar el primer lote. Cada botón indica el número del lote y la cantidad. Si usas **Elegir la mejor de cada grupo**, se incluyen también los grupos que todavía no has mostrado.
+3. Pulsa **A papelera local**. En **Papelera local**, pulsa el botón rojo **Eliminar** para revisar el lote. Ahí puedes quitar elementos antes de iniciar el primer lote. Cada botón indica el número del lote y la cantidad. Si usas **Conservar todas las sugeridas**, se incluyen también los grupos que todavía no has mostrado.
 4. Pulsa **Iniciar cola** para prepararlos en orden. Para preparar solo uno, pulsa su número. Mantén visible la pestaña nueva.
 5. Comprueba la selección, pulsa la papelera de Google Fotos y confirma cada lote. Si el mensaje de Google muestra otro total, pulsa **Deshacer** de inmediato. No actúes sobre una selección parcial.
 6. Espera al menos diez segundos y deja que desaparezca **Deshacer**. Al reconocer el total, Swipe Fotos descuenta el lote de la vista previa y prepara el siguiente en la misma pestaña. Con **Detener** paras la cola. No se revierten los lotes anteriores.
@@ -176,7 +187,7 @@ El anillo azul cuenta las fotos del lote que se han localizado. Debajo puedes ve
 - DigUp ordena el índice de la cuenta por parecido. La primera página muestra hasta 40 resultados y **Mostrar más** añade hasta 120. El límite inicial es de 160 por búsqueda, incluso si envías fotos a la papelera local. Puedes elegir **Ampliar a 500** y después **Quitar límite**. Las fotos de las últimas páginas pueden parecerse muy poco a tu consulta. El límite se reinicia al buscar de nuevo.
 - En DigUp pulsa una miniatura o su círculo, arrastra el mouse para marcar un rectángulo o pulsa **Seleccionar todas** para marcar los resultados cargados disponibles. Las fotos protegidas y las ya seleccionadas en Google quedan fuera. Arrastra desde una foto marcada para desmarcar un rectángulo. La fecha aparece al dejar el cursor sobre la foto. Pulsa **↗** para abrirla. Para marcar un rango, haz clic en el primer círculo y luego pulsa **Mayús + clic** en la última foto. Si desmarcas la primera, Mayús + clic desmarca el rango. Puedes elegir de 3 a 8 fotos por fila en escritorio. La extensión recuerda el tamaño por cuenta y adapta la cuadrícula a pantallas pequeñas. **Relevancia**, **Más recientes** y **Más antiguas** ordenan los resultados cargados. **Mostrar más** conserva la selección y deja las nuevas sin marcar. Pulsa **Cancelar** o **Esc** para desmarcar todo.
 - **Enviar a papelera local** guarda la selección en este perfil. Se pide confirmación si vas a cambiar decisiones anteriores o a incluir todo un grupo de fotos similares. Para continuar con la eliminación, abre **Papelera local**.
-- En **Duplicados** o **Ráfagas**, pulsa **Elegir la mejor de cada grupo**. La propuesta incluye todos los grupos y respeta tus elecciones manuales. Revisa las fotos parecidas antes de continuar. Con **Elegir como mejor** puedes cambiar la propuesta. Pulsa **Deshacer lote** para volver al borrador previo o **A papelera local** para guardar las decisiones.
+- En **Duplicados** o **Ráfagas**, pulsa **Conservar todas las sugeridas**. La propuesta incluye todos los grupos y respeta tus elecciones manuales. Revisa las fotos parecidas antes de continuar. Con **Elegir como mejor** puedes cambiar la propuesta. Pulsa **Deshacer selección** para volver al borrador previo o **A papelera local** para guardar las decisiones.
 - En la vista previa, toca una foto roja para excluirla de esa tanda. La exclusión mantiene la decisión local. Se separan Fotos y Archivo y se preparan hasta 500 elementos por tanda.
 - Si el proceso se detiene, cierra la pestaña de la selección y comprueba qué falta. No actúes sobre una selección parcial.
 - En **Panel → Papelera local** puedes consultar decisiones de distintas búsquedas. Las nuevas decisiones de swipe de DigUp conservan el nombre de la búsqueda en este perfil. Las anteriores a la 1.3 pueden carecer de ese dato. Comprueba las miniaturas antes de seleccionar.
@@ -268,7 +279,7 @@ El recorrido empieza al pulsar **Iniciar recorrido**. El intervalo mensual se in
 
 ### Comparación y decisiones
 
-**Duplicados globales** agrupa fotos de meses y búsquedas distintas. Compara huellas de miniaturas, proporción, color y estructura visual. Puede omitir recortes o agrupar tomas distintas de una ráfaga. Se excluyen las portadas de video. **Verificar archivos** pide confirmación antes de descargar en memoria los archivos de Google y comparar SHA-256. El límite es de diez fotos por grupo y 40 MiB por archivo. Si Google no permite la comprobación, el resultado sigue siendo visual.
+**Duplicados globales** compara fotos de distintos meses y búsquedas. Las coincidencias son orientativas y pueden omitir copias. **Verificar archivos** pide confirmación antes de descargar en memoria los archivos de Google y comparar SHA-256. El límite es de diez fotos por grupo y 40 MiB por archivo. La huella se guarda en este perfil por cuenta, identificador y miniatura. Una miniatura pendiente de actualización queda fuera. Si Google no permite la comprobación, el resultado sigue siendo visual. El análisis de escenas de video requiere el complemento de Mac.
 
 Las tarjetas organizan posibles memes, capturas, documentos, fotos oscuras o borrosas y videos de al menos 100 MB con tamaño conocido. La clasificación de DigUp es orientativa. La calidad se calcula en miniaturas. Las sugerencias no cambian decisiones por sí solas.
 

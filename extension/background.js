@@ -1,4 +1,4 @@
-importScripts("library.js","filters.js","insights.js","cleanup.js","archive.js","automation.js");
+importScripts("library.js","duplicates.js","filters.js","insights.js","cleanup.js","archive.js","automation.js");
 // Intermediario: la página de Google Fotos le pide cosas a la IA a través de aquí.
 let creating = null;
 
@@ -134,6 +134,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       await chrome.tabs.remove(id);return true;
     }
     if (!/^[a-f0-9]{64}$/.test(msg.scope)) throw Error("Cuenta inválida.");
+    if(msg.action==="neighbors")return SwipeDuplicates.refresh(msg.scope,msg.force===true);
     if(msg.action==="advisor"){
       if(!["diagnostics","vision","plan","compare"].includes(msg.op))return false;
       const data={scope:msg.scope,op:msg.op};
@@ -327,6 +328,12 @@ chrome.tabs.onRemoved.addListener(id=>batchOperation(async()=>{
   await store.remove([...purge,ticketKey(id),"auto:"+id,"batch-tab:"+id]);
 }));
 chrome.alarms.onAlarm.addListener(async alarm => {
+  if(/^swipe-duplicates:[a-f0-9]{64}$/.test(alarm.name)){
+    const scope=alarm.name.split(":")[1];
+    if(await activeBatch(scope))return chrome.alarms.create(alarm.name,{delayInMinutes:2});
+    await SwipeDuplicates.refresh(scope).catch(()=>{}); // The panel can retry when DigUp is available.
+    return;
+  }
   if(/^swipe-groups:[a-f0-9]{64}$/.test(alarm.name))return batchOperation(()=>refreshGroups(alarm.name.split(":")[1]));
   if (alarm.name==="swipe-watch")return watchdog();
   if (!alarm.name.startsWith("swipe-sync:")) return;

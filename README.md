@@ -3,7 +3,7 @@
 <p align="center">
   <img alt="Chrome MV3" src="https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white">
   <img alt="Local AI" src="https://img.shields.io/badge/AI-runs%20locally-34A853">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.5.1-blue">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.6.2-blue">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-lightgrey">
 </p>
 
@@ -23,7 +23,9 @@ Manual confirmation is the default. The local bin can move a specific queue to G
 - **Memory across searches**: a photo decided under "cars" is not asked again under "autos".
 - **Stats and backup** of your decisions in `chrome.storage`.
 
-## Chrome 2.5.1
+## Chrome 2.6.2
+
+**Inicio → Duplicados globales** separates verified files, near duplicates, visually similar images and videos. The default **Equilibrada** setting is saved per account. **Profunda** includes more candidates for manual review. DigUp compares indexed images locally on macOS. A new batch of indexed items schedules another comparison. To compare video scenes, choose **Videos duplicados → Analizar videos**. To verify a photo group, choose **Verificar archivos** and approve the temporary download. A visual match alone never counts as a verified file. In each of the four tabs, **Conservar todas las sugeridas** drafts choices across all filtered groups in that tab. Similar shots may capture different moments. Video suggestions use cover quality. Use ▶ to check playback and audio in Google Photos. Review them and use **Deshacer selección** to restore your prior draft or **A papelera local** to save.
 
 Suggestions starts in **Solo fotos** and loads up to 24 more items as you scroll. **Detalles** lets you choose which captions and actions appear under each photo. Chrome remembers these settings per account. The selection button covers the loaded cards. Loading another page never extends the selection. Choose **A papelera local** to save a reversible decision.
 

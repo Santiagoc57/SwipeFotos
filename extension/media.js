@@ -52,14 +52,14 @@ const SwipeMedia = (() => {
     return {frames,sound,dark,duration,videoHash,mediaDone:frames>0 && (!hasAudio || sound)};
   }
 
-  function show({screen,items,scope,head,home,live,h,btn,note,block,row,sizedUrl}){
+  function show({screen,items,scope,head,home,live,h,btn,note,block,row,sizedUrl,videoOnly=false}){
     const ctl=new AbortController();
     const active=()=>live()&&!ctl.signal.aborted&&state.isConnected;
     const state=note("");
     const bar=h("progress",{value:"0",max:"1"});
-    const text=h("input",{type:"checkbox",checked:true});
+    const text=h("input",{type:"checkbox",checked:!videoOnly});
     const all=h("input",{type:"checkbox"});
-    const videos=h("input",{type:"checkbox"});
+    const videos=h("input",{type:"checkbox",checked:videoOnly});
     const label=(el,str)=>h("label",{class:"sc-media-option"},el," "+str);
     const start=btn("Analizar pendientes",run,"sf-primary");
     const stop=btn("Detener",()=>ctl.abort());

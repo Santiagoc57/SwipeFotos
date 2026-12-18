@@ -113,12 +113,15 @@ async function scheduleGroups(scope,delay=2){
 }
 chrome.storage.onChanged.addListener((changes,area)=>{
   if(area!=="local")return;
-  const accounts=new Set();
+  const accounts=new Set(),comparisons=new Set();
   for(const [k,{newValue:n,oldValue:o}] of Object.entries(changes)){
     const m=k.match(/^swipefotos:v2:([a-f0-9]{64}):digup:/);
+    if(m && n?.fp?.digest && !n.unavailable &&
+      (!o?.fp||o.unavailable||n.fp.digest!==o.fp.digest||n.videoHash!==o.videoHash||n.frames!==o.frames))comparisons.add(m[1]);
     if(m && n?.fp && !n.unavailable && (!o?.fp||o.unavailable))accounts.add(m[1]);
   }
   for(const scope of accounts)scheduleGroups(scope);
+  for(const scope of comparisons)chrome.alarms.create("swipe-duplicates:"+scope,{delayInMinutes:1});
 });
 async function startGroup(scope,key,g){
   if(!g.auto||!SwipeGroups.path(g.source))return false;

@@ -83,6 +83,10 @@ with tempfile.TemporaryDirectory() as folder:
                 assert len(ids) == len(set(ids)) == 253
                 assert call("index", items=[sample("shifted", "blue")])["indexed"] == ["shifted"]
                 assert "square" in call("similar", id="shifted")["ids"]
+                assert call("neighbors", start=True, items=[["square", None], ["unknown", None]])["pending"]
+                adjacent = call("neighbors", finish=True, items=[["shifted", None], ["copy0", None], ["foreign", None]])
+                assert adjacent["images"] == 3 and adjacent["videos"] == 0
+                assert any(i == 0 and j == 3 and score >= 9999 for i,j,score in adjacent["pairs"])
                 assert call("clear")["count"] == call("status")["count"] == 0
         finally:
             proc.stdin.close()

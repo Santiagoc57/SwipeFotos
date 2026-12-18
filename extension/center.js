@@ -40,7 +40,7 @@ const SwipeCenter = (() => {
     let compare = ctx.compareIds instanceof Set ? ctx.compareIds : null, initial=ctx.initial;
     const { locked, toggleLock, syncOptions, backup }=ctx;
     const inventoryRead=SwipeFlow.inventory(scope,SwipeLibrary.read);
-    let initialScroll=0,previousSummary=null,homeVersion=0;
+    let initialScroll=0,previousSummary=null,homeVersion=0,comparison=null;
     screen.addEventListener("click",()=>{
       if(screen.querySelector(".db-shell"))initialScroll=screen.scrollTop;
     },true);
@@ -68,6 +68,7 @@ const SwipeCenter = (() => {
     };
     async function home(force=false) {
       const turn=++homeVersion;
+      comparison=null;
       onBinChange=null;
       screen.onscroll=null;
       screen.replaceChildren(head("Centro de limpieza"), note("Leyendo el índice local…"));
@@ -104,10 +105,11 @@ const SwipeCenter = (() => {
         }
         if(initial){
           const key=initial;initial="";
+          if(key.refreshDuplicates)return browseDuplicates(true,key.tab);
           if(key.reference)return showSimilar(key.reference,key.returnTo,items,key.context);
           if(key==="bin")return localBin();
           if(key==="verify")initial=key;
-          if(categories[key]?.length)return review(key);
+          if(key==="dup"||categories[key]?.length)return review(key);
         }
         const count = inventory.length;
         const analyzed = inventory.filter(i => i.fp).length;
@@ -132,7 +134,7 @@ const SwipeCenter = (() => {
         const cards = Object.entries(labels).filter(([k])=>!["video","short"].includes(k)).map(([key, [title, info]]) => {
           const list = filtered[key];
           const detail = active&&categories[key].length?fmt(list.length)+" de "+fmt(categories[key].length)+" con estos filtros":key === "dup" && groups.length ? fmt(groups.length) + (groups.length === 1 ? " grupo similar" : " grupos similares") : info;
-          return h("button", { class: "sc-card sc-" + key, onclick: () => review(key), disabled: !categories[key].length },
+          return h("button", { class: "sc-card sc-" + key, onclick: () => review(key), disabled: key==="dup"?!count:!categories[key].length },
             h("span", { class: "sc-glyph" }, icon(({protected:"shield",events:"calendar",burst:"burst",old:"clock"})[key]||key)),
             h("span", { class: "sc-title" }, h("b", {}, title), h("small", {}, detail)),
             h("span", { class: "sc-amount" }, h("b", {}, fmt(list.length)), list.length ? h("small", {}, weight(list)) : null),
@@ -197,7 +199,23 @@ const SwipeCenter = (() => {
         const verifyNow=initial==="verify";
         initial="";
         await SwipeDashboard.mount(ctx,{screen,main,overview,guidance:count?guidance:null,aside,search,tags,groups,home,live,items,inventory,bin,localBin,categories,review,labels,head,block,note,row,media,sync,report,source,smart:intelligence,showSimilar,verifyNow});
-        if(live()&&turn===homeVersion&&screen.querySelector(".db-shell"))screen.scrollTop=initialScroll;
+        if(live()&&turn===homeVersion&&screen.querySelector(".db-shell")){
+          screen.scrollTop=initialScroll;
+          const card=main.querySelector(".sc-dup");
+          if(card&&count&&!report.busy){
+            const line=card.querySelector(".sc-title small");
+            line.textContent="Comparando en este Mac…";
+            const pass=SwipeFilters.matcher(ctx,savedGroups).test(prefs);
+            prepareDuplicates().then(state=>{
+              if(!live()||turn!==homeVersion||!card.isConnected)return;
+              const sets=duplicateSets(state);
+              const visible=Object.values(sets).flat().map(g=>g.filter(pass)).filter(g=>g.length>1);
+              const entries=[...new Set(visible.flat())];
+              line.textContent=state.error?"Solo análisis local · Reintentar":fmt(visible.length)+(visible.length===1?" grupo":" grupos")+" · "+SwipeDuplicates.levels[state.mode];
+              card.querySelector(".sc-amount").replaceChildren(h("b",{},fmt(entries.length)),...(entries.length?[h("small",{},weight(entries))]:[]));
+            });
+          }
+        }
       } catch (err) { screen.append(note(err.message, "sf-warn")); }
     }
 
@@ -230,8 +248,32 @@ const SwipeCenter = (() => {
         row(begin, btn("Cancelar", home))));
     }
 
+    function prepareDuplicates(force=false){
+      if(comparison&&!force)return comparison;
+      const k=SwipeDuplicates.modeKey(scope);
+      comparison=Promise.all([
+        chrome.storage.local.get(k),
+        ctx.tell?SwipeDuplicates.proofs(scope,items):new Map(),
+        ctx.tell?SwipeDuplicates.load(ctx,inventory,force).catch(()=>({edges:[],error:true})):{edges:[]}
+      ]).then(([saved,proof,result])=>({...result,proof,mode:SwipeDuplicates.levelOf(saved[k])}))
+        .catch(()=>({edges:[],proof:new Map(),mode:"normal",error:true}));
+      return comparison;
+    }
+    function duplicateSets(state){
+      const pool=items.filter(i=>!ctx.marked[i.id]&&!held.has(i.id)&&!inProgress.has(i.id)&&decisions[i.id]!=="del");
+      return SwipeDuplicates.classify(pool,groups,state.proof,state.edges,state.mode);
+    }
+    async function browseDuplicates(force=false,tab){
+      screen.onscroll=null;
+      const loader=note("Comparando las fotos y los videos analizados…");
+      screen.replaceChildren(head(labels.dup[0],home),loader);
+      screen.scrollTop=0;
+      const state=await prepareDuplicates(force);
+      if(live()&&loader.isConnected)return review("dup",{state,tab});
+    }
+
     // Explicit, bounded downloads only. A matching thumbnail never proves byte equality.
-    async function verify(group, output, button) {
+    async function verify(group, output, button, state, update) {
       const limit = 40 * 1024 * 1024;
       if (group.length > 10 || group.some(it => it.bytes > limit)) {
         output.textContent = "Verificación disponible para grupos de hasta 10 fotos y 40 MiB por archivo."; return;
@@ -239,7 +281,7 @@ const SwipeCenter = (() => {
       if (!confirm("¿Descargar temporalmente en memoria hasta 40 MiB por foto para comparar los archivos que entrega Google?")) return;
       button.disabled = true;
       try {
-        const hashes = new Set();
+        const hashes = new Set(), verified={};
         for (const it of group) {
           if (!live() || !output.isConnected) return;
           const url = SwipeLibrary.mediaUrl(sizedUrl(it.preview, "d"));
@@ -258,7 +300,15 @@ const SwipeCenter = (() => {
             buffer.set(value, offset); offset += value.length;
           }
           if (offset !== n) throw Error();
-          hashes.add(await SwipeLibrary.hash(buffer));
+          const hash=await SwipeLibrary.hash(buffer);
+          hashes.add(hash);
+          verified[SwipeDuplicates.proofKey(scope,it.id)]={hash,digest:it.fp.digest,bytes:n};
+        }
+        if(!live()||!output.isConnected)return;
+        if(state){
+          await chrome.storage.local.set(verified);
+          for(const it of group)state.proof.set(it.id,verified[SwipeDuplicates.proofKey(scope,it.id)].hash);
+          update();
         }
         output.className = hashes.size === 1 ? "sc-verified" : "sf-warn";
         output.textContent = hashes.size === 1 ? "Archivos idénticos · SHA-256 verificado" : "Los archivos descargados son diferentes.";
@@ -666,6 +716,7 @@ const SwipeCenter = (() => {
     }
 
     async function review(key,options={}) {
+      if(key==="dup"&&!options.matches&&!options.state)return browseDuplicates(false,options.tab);
       const previous=screen.firstElementChild;
       const [saved,prefs]=await Promise.all([SwipeGroups.list(scope),SwipeFilters.recall(scope)]).catch(()=>[]);
       if(!live()||screen.firstElementChild!==previous)return;
@@ -676,12 +727,16 @@ const SwipeCenter = (() => {
       const burst=key==="burst";
       const dup = key === "dup"||burst;
       const grouped=key==="events";
-      const sourceUnits = burst ? bursts : dup ? (options.matches||groups) : grouped ? events.flatMap(g=>{
+      const state=options.state;
+      const sets=state?duplicateSets(state):null;
+      const prefilter=state&&SwipeFilters.matcher(ctx,saved).test(prefs);
+      const tab=state&&(options.tab||["near","exact","visual","video"].find(name=>sets[name].some(g=>g.filter(prefilter).length>1))||"near");
+      const sourceUnits = burst ? bursts : dup ? (sets?.[tab]||options.matches||groups) : grouped ? events.flatMap(g=>{
         const blocks=[];
         for(let i=0;i<g.items.length;i+=48)blocks.push({event:g,items:g.items.slice(i,i+48)});
         return blocks;
       }) : (options.list||categories[key]).map(it => [it]);
-      if (!sourceUnits.length) return key === "chosen" ? home() : configure();
+      if (!sourceUnits.length&&!state) return key === "chosen" ? home() : configure();
       const original=categories[key];
       const title=options.title||(options.matches?"Duplicados de esta página":key==="filtered"?"Resultados de búsqueda":labels[key][0]);
       const allRows=sourceUnits.flatMap(unit=>grouped?unit.items:unit);
@@ -743,6 +798,7 @@ const SwipeCenter = (() => {
         }
         searchState.textContent=visualRanking?"DigUp · Parecido aproximado · Hasta 160 en esta categoría":q.value?"Coincidencias locales · Enter busca por parecido":"";
         memory.update();
+        updateTabs(sets);
         const invalid=from.valueAsNumber>to.valueAsNumber;
         const passes=matcher.test(memory.snapshot(),visualRanking?"":q.value);
         const pendingOnly=key==="daily"||key==="quick"||key==="smart";
@@ -752,7 +808,7 @@ const SwipeCenter = (() => {
         units=active||options.list||totalRows!==allRows.length?sourceUnits.map(unit=>{
           const subset=(grouped?unit.items:unit).filter(match);
           return grouped?{...unit,items:subset}:subset;
-        }).filter(unit=>grouped?unit.items.length:unit.length):sourceUnits;
+        }).filter(unit=>grouped?unit.items.length:unit.length>(state?1:0)):sourceUnits;
         if(visualRanking){
           const score=u=>Math.min(...(grouped?u.items:u).map(i=>visualRanking.get(i.id)));
           units.sort((a,b)=>score(a)-score(b));
@@ -788,6 +844,62 @@ const SwipeCenter = (() => {
       const leave=()=>{if(canLeave()){request?.abort();(options.returnTo||home)();}};
       const exit=()=>{if(canLeave())close();};
       const heading=head(title,leave,exit);
+      let updateTabs=()=>{};
+      if(state){
+        const buttons=new Map(),tabs=h("div",{class:"sd-tabs",role:"group","aria-label":"Grupos de duplicados"});
+        const changeTab=name=>{
+          if(!live()||!canLeave())return;
+          review(key,{state,tab:name,local:memory.local(),query:q.value,expanded:details.open});
+        };
+        for(const [name,label] of Object.entries(SwipeDuplicates.tabs)){
+          const count=h("b",{},"0");
+          buttons.set(name,count);
+          const button=btn([icon(({exact:"shield",near:"dup",visual:"all",video:"play"})[name]),label,count],()=>changeTab(name),"sd-tab");
+          button.dataset.kind=name;
+          button.setAttribute("aria-pressed",String(name===tab));
+          tabs.append(button);
+        }
+        updateTabs=(collections=duplicateSets(state))=>{
+          const passes=matcher.test(memory.snapshot(),visualRanking?"":q.value);
+          for(const [name,count] of buttons){
+            const shown=collections[name].filter(group=>group.filter(i=>passes(i)&&(!visualRanking||visualRanking.has(i.id))).length>=2).length;
+            count.textContent=fmt(shown);
+          }
+        };
+        const sensitivity=h("select",{class:"sf-input sd-mode","aria-label":"Sensibilidad"},
+          ...Object.entries(SwipeDuplicates.levels).map(([value,label])=>h("option",{value},label)));
+        sensitivity.value=state.mode;
+        const message=note("","sd-message");
+        sensitivity.onchange=async()=>{
+          if(!canLeave()){sensitivity.value=state.mode;return;}
+          const value=sensitivity.value;
+          sensitivity.disabled=true;
+          try{
+            await chrome.storage.local.set({[SwipeDuplicates.modeKey(scope)]:value});
+            state.mode=value;
+            if(live()&&heading.isConnected)review(key,{state,tab,local:memory.local(),query:q.value,expanded:details.open});
+          }catch{message.textContent="No se pudo guardar la sensibilidad.";sensitivity.value=state.mode;sensitivity.disabled=false;}
+        };
+        const again=tool("refresh","Volver a comparar",()=>{
+          if(!canLeave())return;
+          initial={refreshDuplicates:true,tab};home(true);
+        },"sf-quiet");
+        const help={
+          exact:"Solo archivos de Google verificados con SHA-256.",
+          near:"Compara las miniaturas. Verifica los archivos antes de descartarlos.",
+          visual:"Pueden ser tomas distintas. Revisa las marcadas en rojo antes de guardar.",
+          video:"La sugerencia se basa en la portada. Pulsa ▶ para comprobar el video y el audio en Google Fotos."
+        };
+        const extra=h("div",{class:"sd-summary"},note(help[tab]));
+        if(tab==="video"){
+          const total=items.filter(i=>i.video).length;
+          extra.append(note(fmt(state.videos||0)+" de "+fmt(total)+" con escenas comparadas"),
+            btn("Analizar videos",()=>{if(canLeave())SwipeMedia.show({screen,items,scope,head,home,live,h,btn,note,block,row,sizedUrl,videoOnly:true});},"sf-ai"));
+        }
+        if(tab==="exact")extra.append(btn("Verificar en Casi idénticos",()=>changeTab("near"),"sf-ai"));
+        if(state.error)message.textContent="Comparación de DigUp pendiente. Se muestran las huellas locales. Actualiza el panel y reintenta.";
+        heading.append(h("div",{class:"sd-controls"},tabs,h("div",{class:"sd-settings"},h("label",{},"Sensibilidad ",sensitivity),again)),extra,message);
+      }
       screen.replaceChildren(heading,...(options.program?[options.program]:[]),...(options.reference?[options.reference]:[]),search,searchState,details,memory.bar,content);
       function draw(preserve=false) {
         const keepScroll=options.position||(preserve||dup&&loaded?screen.scrollTop:0);
@@ -825,14 +937,14 @@ const SwipeCenter = (() => {
           tool("archive","Archivar selección",()=>mark("arch")),tool("bin","Marcar para papelera local",()=>mark("del"),"sf-send-picked"));
         const counter=tally.dataset.total;
         const commit = btn("Guardar decisiones", async () => {
-          if (!draft.size || !live()) return;
+          if (!draft.size || !active() || screen.inert) return;
           const hidden=[...draft.keys()].filter(id=>!visibleIds.has(id)).length;
           if(hidden){
             status.textContent="Hay "+fmt(hidden)+" cambios fuera del filtro. Limpia los filtros para revisar y guardar.";
             return;
           }
           if (touched().some(g => g.every(it => choice(it.id) === "del"))) {
-            status.textContent = "Deja al menos una foto de cada grupo sin eliminar."; status.className = "sf-warn"; return;
+            status.textContent = "Deja al menos un elemento de cada grupo sin eliminar."; status.className = "sf-warn"; return;
           }
           commit.disabled = true;
           screen.inert=true;
@@ -846,26 +958,44 @@ const SwipeCenter = (() => {
           finally { screen.inert=false; }
         }, "sf-primary");
         const toolbar=h("div",{class:"sc-bulk"});
-
+        let refreshSuggestions;
         if(dup){
-          const eligible=units.filter(group=>group.length>1);
-          const all=btn("Elegir la mejor de cada grupo ("+eligible.length+")",()=>{
-            if(!live())return;
+          // Work on the full filtered set, including cards not rendered yet.
+          // Never replace a group's hand-edited draft with a suggestion.
+          const availableGroup=group=>group.length>1&&!snapshots.has(group)&&
+            !group.some(it=>draft.has(it.id)||ctx.marked[it.id])&&
+            group.some(it=>!locked.has(it.id)&&!decisions[it.id]);
+          const all=btn([icon("star"),"Conservar todas las sugeridas"],()=>{
+            if(!active()||beforeAll)return;
+            const eligible=units.filter(availableGroup);
+            if(!eligible.length)return;
             beforeAll={draft:new Map(draft),snapshots:new Map(snapshots)};
-            for(const group of eligible){
-              if(snapshots.has(group)||group.some(it=>draft.has(it.id)))continue;
-              plan(group,pickFor(group));
-            }
-            draw();
-          },"sf-ai");
-          all.disabled=!!beforeAll||!eligible.length;
-          toolbar.append(all);
-          if(beforeAll)toolbar.append(btn("Deshacer lote",()=>{
+            for(const group of eligible)plan(group,pickFor(group));
+            draw(true);
+          },"sf-ai sd-suggest");
+          const undo=btn([icon("undo"),"Deshacer selección"],()=>{
+            if(!active())return;
             draft.clear();snapshots.clear();
-            for(const [k,v] of beforeAll.draft)draft.set(k,v);
-            for(const [k,v] of beforeAll.snapshots)snapshots.set(k,v);
-            beforeAll=null;draw();
-          }));
+            if(beforeAll){
+              for(const [k,v] of beforeAll.draft)draft.set(k,v);
+              for(const [k,v] of beforeAll.snapshots)snapshots.set(k,v);
+              beforeAll=null;
+            }
+            draw(true);
+          },"sd-undo");
+          all.title="Prepara todos los grupos del filtro, incluidos los que aún no se ven. Respeta tus decisiones.";
+          toolbar.classList.add("sd-actions");
+          toolbar.setAttribute("role","group");
+          toolbar.setAttribute("aria-label","Revisar sugerencias");
+          toolbar.append(all,undo,commit);
+          refreshSuggestions=n=>{
+            all.disabled=!!beforeAll||!units.some(availableGroup);
+            undo.disabled=!beforeAll&&!draft.size;
+            undo.title=beforeAll?"Recuperar el borrador anterior al lote":"Descartar los cambios sin guardar";
+            const saveOnly=draft.size>0&&!n;
+            commit.className="sf-btn sd-save "+(saveOnly?"sf-primary":"sf-trash");
+            commit.replaceChildren(icon(saveOnly?"check":"bin"),saveOnly?"Guardar decisiones":"A papelera local ("+fmt(n)+")");
+          };
         }
         function refresh(){
           const selected=picked?.size||0;
@@ -877,9 +1007,10 @@ const SwipeCenter = (() => {
           if(swipe)swipe.hidden=!!selected;
           if(selection)for(const node of tiles())paintPick(node);
           const n=[...draft.values()].filter(d=>d==="del").length;
-          commit.textContent=n?"A papelera local ("+fmt(n)+")":"Guardar decisiones";
+          if(dup)refreshSuggestions(n);
+          else commit.textContent=n?"A papelera local ("+fmt(n)+")":"Guardar decisiones";
           commit.disabled = !draft.size;
-          commit.hidden = !draft.size||!!selected;
+          commit.hidden = !dup&&(!draft.size||!!selected);
           status.className = "sc-note";
           status.textContent = draft.size ? draft.size + (draft.size === 1 ? " cambio sin guardar." : " cambios sin guardar.") :
             "";
@@ -932,7 +1063,7 @@ const SwipeCenter = (() => {
           paint();
           const link = h("a", { href: "https://photos.google.com" + accountPath + "/photo/" + encodeURIComponent(it.id),
             target: "_blank", rel: "noopener noreferrer", title: "Abrir en Google Fotos" },
-            it.preview ? h("img", { src: it.preview, loading: "lazy", alt: "Abrir foto en Google Fotos" }) :
+            it.preview ? h("img", { src: it.preview, loading: "lazy", alt: it.video?"Abrir video en Google Fotos":"Abrir foto en Google Fotos" }) :
               h("span",{class:"sc-missing"},"Abrir en Google Fotos"));
           const related=it.preview?btn("Buscar similares",()=>{
             if(picked?.size&&!picked.has(it.id)){status.textContent="Desmarca la selección para cambiar de referencia.";return;}
@@ -942,7 +1073,7 @@ const SwipeCenter = (() => {
             recommended===true ? h("b",{class:"db-pick"},"★ Sugerida para conservar") : null,
             it.kind?h("small",{},SwipeInsights.kinds[it.kind]):null,
             it.flags?.length?h("small",{},it.flags.join(" · ")):null,
-            h("small", {}, [it.date || (it.month && titleOf(it.month)), it.frames ? it.frames+" escenas" : it.video && "Video",it.sound && "Audio",it.ocr && "Texto", it.bytes && fmtSize(it.bytes)].filter(Boolean).join(" · ") || "Sin fecha"),
+            h("small", {}, [it.date || (it.month && titleOf(it.month)),it.video&&it.duration>0?it.duration.toFixed(1)+" s":null, it.frames ? it.frames+" escenas" : it.video && "Video",it.sound && "Audio",it.ocr && "Texto", it.bytes && fmtSize(it.bytes)].filter(Boolean).join(" · ") || "Sin fecha"),
             typeof chooseBest==="function" ? btn("Elegir como mejor",()=>chooseBest(it),"sf-ai") : null,
             select, btn(protectedPhoto?"Quitar protección":"Proteger",async()=>{
               if (draft.size) {status.textContent="Guarda tus decisiones antes de cambiar la protección.";return;}
@@ -950,10 +1081,15 @@ const SwipeCenter = (() => {
               await toggleLock(it.id,it);
               summarize();
               if(key==="filtered")categories.filtered=original;
-              if(options.list||!categories[key]?.length)return home();
+              if(options.list||!state&&!categories[key]?.length)return home();
               review(key,{...options,query:q.value,local:memory.local(),expanded:details.open});
             },protectedPhoto?"sf-keep":"sf-quiet"));
-          if(dup)return h("div",{class:"sc-photo"},compact,link,...controls.childNodes);
+          if(dup){
+            const play=it.video&&compact?h("a",{class:"sd-play",href:link.href,target:"_blank",rel:"noopener noreferrer",
+              title:"Ver en Google Fotos","aria-label":"Ver video en Google Fotos · "+caption},
+              icon("play"),it.duration>0?it.duration.toFixed(1)+" s":null):null;
+            return h("div",{class:"sc-photo"},compact,play,link,...controls.childNodes);
+          }
           link.textContent="Abrir en Google Fotos ↗";
           const pick=h("button",{type:"button",class:"sf-pick",onclick:e=>selection.toggle(it.id,e.shiftKey)});
           const more=h("details",{class:"sc-tile-details"},h("summary",{title:"Detalles y decisión","aria-label":"Detalles y decisión · "+caption},"•••"),controls);
@@ -976,9 +1112,10 @@ const SwipeCenter = (() => {
           }
           if (!dup) return card(group[0]);
           if(group.length===1)return block(note("Una coincidencia · Limpia los filtros para comparar."),card(group[0]));
-          const identical = group.every(it => it.fp.digest === group[0].fp.digest);
-          const msg = note(burst?"Tomas cercanas":identical ? "Miniaturas idénticas" : "Similares");
-          const verifyBtn = btn("Verificar archivos", () => verify(group, msg, verifyBtn));
+          const identical = group.every(it => it.fp?.digest === group[0].fp?.digest);
+          const msg = note(tab==="exact"?"Archivos idénticos · SHA-256 verificado":tab==="video"?
+            (group.every(i=>i.videoHash&&i.videoHash===group[0].videoHash)?"Misma copia de video":"Escenas y duración similares"):burst?"Tomas cercanas":identical ? "Miniaturas idénticas" : "Similares");
+          const verifyBtn = btn("Verificar archivos", () => verify(group, msg, verifyBtn,state,updateTabs));
           const pick=pickFor(group);
           const cards=h("div",{class:"sc-photos"});
           const outcome=note("");
@@ -1011,7 +1148,8 @@ const SwipeCenter = (() => {
           details.setAttribute("aria-expanded","false");
           const use=btn("Conservar sugerida",()=>chooseBest(pick),"sf-ai");
           const groupEl=block(details,cards,h("div",{class:"sc-head sc-tile-actions"},use,revert),
-            h("div",{class:"sc-head sc-info"},msg,burst?null:verifyBtn),outcome);
+            h("div",{class:"sc-head sc-info"},msg,burst||tab==="exact"||tab==="video"?null:verifyBtn),outcome);
+          if(state&&tab==="near")groupEl.classList.add("sd-near");
           groupEl.classList.add("sc-compact");
           outcome.classList.add("sc-explanation");
           loaded=Math.max(loaded,number+1);
@@ -1023,7 +1161,7 @@ const SwipeCenter = (() => {
         else{
           more.hidden=true;
           grid.append(h("div",{class:"sc-empty"},icon("search"),h("b",{},"Sin coincidencias"),
-            note("Cambia la búsqueda o quita un filtro.")));
+            note(state&&!sourceUnits.length?({exact:"Verifica un grupo desde Casi idénticos.",near:"Prueba la sensibilidad Profunda o abre Visualmente similares.",visual:"Prueba la sensibilidad Profunda.",video:"Analiza los videos que faltan para comparar sus escenas."})[tab]:"Cambia la búsqueda o quita un filtro.")));
         }
         const downloads = key === "chosen" ? [...new Set(units.map(([i]) => i.month).filter(Boolean))].sort() : [];
         const swipe=!dup&&key!=="chosen"&&key!=="protected"?btn("Revisar con swipe",()=>{
@@ -1048,8 +1186,8 @@ const SwipeCenter = (() => {
           swipe.disabled=!pending;
         }
         content.replaceChildren(options.coverage?note(options.coverage):"",
-          h("div", { class: "sc-head sc-toolbar sf-results-tools" },tally,toolbar,status,
-          row(options.back?btn("← Volver a filtros",()=>{if(canLeave())options.back(memory.local());}):null,layout.order,dup?null:layout.columns,selection?bulk:null,selection?pickAll:null,swipe,commit)), key === "chosen" ? block(h("details",{},h("summary",{},"Opcional · Abre el mes de origen"),note("También puedes marcar desde la búsqueda correspondiente."),
+          h("div", { class: "sc-head sc-toolbar sf-results-tools" },tally,status,
+          row(options.back?btn("← Volver a filtros",()=>{if(canLeave())options.back(memory.local());}):null,layout.order,dup?null:layout.columns,selection?bulk:null,selection?pickAll:null,swipe,dup?null:commit),toolbar), key === "chosen" ? block(h("details",{},h("summary",{},"Opcional · Abre el mes de origen"),note("También puedes marcar desde la búsqueda correspondiente."),
             row(currentSummary ? btn("Resumen de esta búsqueda", currentSummary) : null,
               ...downloads.map(month => btn(titleOf(month), () => goMonth(month)))))) : "", grid,h("div",{class:"sf-results-bottom"},more));
         refresh(); screen.scrollTop = keepScroll;

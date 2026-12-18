@@ -96,7 +96,7 @@ const SwipeDigUp = (() => {
               delete meta[k];continue;
             }
             if(refreshed.has(k)){
-              for(const field of ["ocr","qr","ocrDone","frames","sound","videoHash","dark","duration"])delete meta[k][field];
+              for(const field of ["ocr","qr","ocrDone","frames","sound","mediaDone","videoHash","dark","duration"])delete meta[k][field];
               meta[k].changedMedia=true;
             }
           }
@@ -547,7 +547,8 @@ const SwipeDigUp = (() => {
       await chrome.storage.local.remove([SwipeSync.key(scope),SwipeInsights.key(scope,"weights"),SwipeInsights.key(scope,"alternateSizes"),SwipeInsights.key(scope,"pump")]);
       const keys = chrome.storage.local.getKeys ? await chrome.storage.local.getKeys() : Object.keys(await chrome.storage.local.get(null));
       const prefix=SwipeLibrary.prefix(scope);
-      await chrome.storage.local.remove([...keys.filter(k => k.startsWith(prefix)), SwipeLibrary.jobKey(scope)]);
+      await chrome.storage.local.remove([...keys.filter(k => k.startsWith(prefix)||k.startsWith(SwipeDuplicates.proofKey(scope))),
+        SwipeDuplicates.cacheKey(scope),SwipeLibrary.jobKey(scope)]);
       await refresh();
       status.textContent = "Índice de esta cuenta vacío.";
     }

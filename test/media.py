@@ -41,6 +41,11 @@ with tempfile.TemporaryDirectory() as folder:
         print(found)
         assert found["ids"]==["movie"] and "movie" in found["moments"]
         assert call("status")["count"]==0
+        db.execute("INSERT INTO photos SELECT account,source,'copy',vector FROM photos WHERE id='movie'")
+        pairs=call("neighbors",start=True,finish=True,items=[["movie",4],["copy",4]])
+        assert pairs["videos"]==2 and pairs["images"]==0 and pairs["pairs"]==[[0,1,10000]]
+        db.execute("DELETE FROM photos WHERE id='copy' AND source LIKE '%#frame:%'")
+        assert not call("neighbors",start=True,finish=True,items=[["movie",4],["copy",4]])["pairs"]
     finally:
         model.close()
         db.close()
