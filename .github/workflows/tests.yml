@@ -1,0 +1,45 @@
+name: Tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # All synthetic: no Google account, no network to Google Photos, no API key.
+  # Not here: digup.py and media.py, which need the DigUp app and its model installed.
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: logic
+            run: |
+              for f in extension/*.js; do node --check "$f"; done
+              for f in test/*.cjs; do node "$f"; done
+              python3 test/assistant.py
+          - name: screens
+            run: for t in bin categories meter preview safety selection suggestions; do echo "== $t"; python3 "test/$t.py"; done
+          - name: batches
+            run: |
+              python3 test/batch.py
+              python3 test/routes.py narrow normal reflow move lock gone
+              node test/queue.mjs
+          - name: big queue
+            run: python3 test/routes.py full
+          - name: groups
+            run: node test/refresh.mjs
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python3 -m pip install --quiet pillow
+      - name: Run
+        run: ${{ matrix.run }}

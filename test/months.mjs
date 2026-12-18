@@ -14,6 +14,8 @@ if (process.env.FFMPEG) {
  fs.symlinkSync(os.homedir()+"/Library/Application Support/SwipeFotos/media",td+"/testdb/media");
  execFileSync(process.env.FFMPEG,["-loglevel","error","-f","lavfi","-i","testsrc2=size=320x240:rate=12","-f","lavfi","-i","sine=frequency=440","-t","4","-c:v","libx264","-c:a","aac",td+"/sample.mp4"]);
 }
+// Without ffmpeg the flow still needs a file to show and share. Only the OCR and audio block needs a real video.
+else fs.writeFileSync(td+"/sample.mp4",Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from("ftypmp42"),Buffer.alloc(4),Buffer.from("mp42isom")]));
 const host=td+"/host.py";
 // The isolated native assistant never reads the keychain or uses the network.
 fs.mkdirSync(td+"/testdb",{recursive:true});

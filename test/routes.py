@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -105,9 +106,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
 
+# Chrome opens several connections at once and the default queue (5) drops some scripts.
+http.server.ThreadingHTTPServer.request_queue_size = 64
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    for scenario in ["narrow","normal","reflow","move","lock","gone","full"]:
+    for scenario in sys.argv[1:] or ["narrow","normal","reflow","move","lock","gone","full"]:
         full=scenario=="full"
         with tempfile.TemporaryDirectory() as profile:
             r=subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -115,7 +118,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
                 "--disable-extensions","--user-data-dir="+profile,"--window-size=1200,850",
                 "--virtual-time-budget="+("605000" if full else "155000"),"--dump-dom",
                 f"http://127.0.0.1:{server.server_port}/?n={2800 if full else 540}&test={scenario}"],
-                capture_output=True,text=True,timeout=90)
+                capture_output=True,text=True,timeout=420 if full else 90)
             out=json.loads(html.unescape(re.search('<pre id="result">(.*?)</pre>',r.stdout).group(1)))
             visits=out["visits"]
             print(scenario,[len(v) for v in visits],len(out["accepted"]),len(out["selected"]),out["text"][:120],flush=True)

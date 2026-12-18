@@ -74,6 +74,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# Chrome opens several connections at once and the default queue (5) drops some scripts.
+http.server.ThreadingHTTPServer.request_queue_size = 64
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     for scenario in ["full","stall","ok","delayed","slow","retry","protected","stale","external","missing","cancel","account"]:
