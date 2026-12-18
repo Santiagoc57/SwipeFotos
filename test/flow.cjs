@@ -1,0 +1,40 @@
+const assert=require("node:assert/strict");
+let changed;
+global.chrome={storage:{onChanged:{addListener:f=>changed=f}}};
+global.SwipeFlow=require("../extension/flow.js");
+const {stage,inventory}=SwipeFlow;
+const {parse,clean,select,visualRank}=require("../extension/studio.js");
+const {previewChanged}=require("../extension/sync.js");
+const ctx={locked:new Set(),marked:{},decisions:{a:"del"},important:new Set(),docs:true};
+const a={id:"a",category:"photo",preview:"https://x/abc=w100?token=A",fp:{digest:"x"}};
+assert.equal(stage(a,ctx),"ready");
+for(const [extra,expected] of [[{issue:"Por sincronizar"},"sync"],[{preview:""},"sync"],[{category:null},"sync"],[{groupedTile:true},"check"],[{changedMedia:true},"check"],[{refreshPreview:true},"sync"]]){
+  assert.equal(stage({...a,...extra},ctx),expected);
+}
+assert.equal(stage(a,{...ctx,important:new Set(["a"])}),"safe");
+assert.equal(stage(a,{...ctx,locked:new Set(["a"])}),"safe");
+assert.equal(stage(a,{...ctx,marked:{a:1}}),"check");
+assert.equal(previewChanged(a,{preview:"https://x/abc=w256?token=B"}),false);
+assert.equal(previewChanged(a,{preview:"https://x/def=w256"}),true);
+const plan=parse("Capturas, memes y promociones sin documentos");
+assert.deepEqual(plan.any,["junk","promo"]);assert.equal(plan.text,"");
+assert.throws(()=>clean({...plan,any:["remove"]}));
+const photos=[a,{id:"b"},{id:"c",ocr:"OFERTA"},{id:"d"}];
+assert.deepEqual(select(photos,plan,{screenshot:new Set(["a","d"]),junk:new Set(["b"])},i=>i.id!=="d").map(i=>i.id),["a","b","c"]);
+(async()=>{
+  let reads=0;
+  const read=inventory("acct",()=>[++reads]);
+  assert.deepEqual(await read(),[1]);assert.deepEqual(await read(),[1]);
+  changed({"swipefotos:v2:acct:digup:a":{}},"local");
+  assert.deepEqual(await read(),[2]);assert.deepEqual(await read(true),[3]);
+  let requests=0;
+  const conn={call:async()=>{requests++;return {ids:["b","a","c"],filters:true,more:false}}};
+  const lookup=(scope,ids)=>visualRank(conn,ids,"test",[],()=>true,160,scope);
+  assert.deepEqual([...(await lookup("acct",["a","b"])).keys()],["b","a"]);
+  assert.deepEqual([...(await lookup("acct",["a"])).keys()],["a"]);
+  assert.equal(requests,1);
+  await lookup("other",["a"]);assert.equal(requests,2);
+  changed({"swipefotos:v2:acct:digup:a":{}},"local");
+  await lookup("acct",["a"]);assert.equal(requests,3);
+  console.log("Bin eligibility, media revisions, compound filters and account-safe cache OK");
+})().catch(e=>{console.error(e);process.exitCode=1});

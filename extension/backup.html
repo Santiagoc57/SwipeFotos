@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Respaldo · Swipe Fotos</title>
+<link rel="stylesheet" href="content.css">
+<body class="sf-root">
+<main class="sf-panel"><div class="sf-kicker">Swipe Fotos · En este Mac</div>
+<h2>Respaldo y restauración</h2>
+<p>Guarda decisiones, protecciones, revisiones, preferencias, progreso y datos de análisis de esta cuenta. Las fotos y los videos originales quedan en Google Fotos.</p>
+<p class="sf-muted">Pausa los recorridos y cierra otras pestañas de revisión. Usa una contraseña exclusiva de al menos 12 caracteres. Sin ella no se puede recuperar el archivo.</p>
+<h3>Copias automáticas en este Mac</h3>
+<div id="copies" class="sf-row"></div>
+<p class="sf-muted">Las tres últimas copias se guardan en este Mac. La clave local está en la misma cuenta de macOS. Para cambiar de equipo crea una copia con contraseña.</p>
+<h3>Copia portátil</h3>
+<div class="sf-row"><input class="sf-input" id="password" type="password" autocomplete="new-password" placeholder="Contraseña del respaldo" aria-label="Contraseña del respaldo"></div>
+<div class="sf-row"><button id="export" class="sf-btn sf-primary">Descargar copia cifrada</button></div>
+<h3>Recuperar desde una copia</h3>
+<p class="sf-muted">Se combinan los registros sin reemplazar las decisiones ni los ajustes actuales. Las protecciones se acumulan. La actualización diaria no se activa al restaurar.</p>
+<input id="file" type="file" accept=".swipe">
+<div class="sf-row"><button id="import" class="sf-btn">Restaurar esta cuenta</button></div>
+<p role="status" id="status"></p></main><script src="library.js"></script><script src="archive.js"></script><script src="backup.js"></script></body></html>

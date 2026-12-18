@@ -23,7 +23,7 @@
     },
     async set(key, value) {
       if (hasChromeStorage) return chrome.storage.local.set({ [key]: value });
-      try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+      localStorage.setItem(key, JSON.stringify(value));
     },
     async remove(key) {
       if (hasChromeStorage) return chrome.storage.local.remove(key);
@@ -51,7 +51,9 @@
     return true;
   }
   function photoId(a) {
-    const m = (a.getAttribute("href") || "").match(/\/photo\/([^/?#]+)/);
+    const href=a.getAttribute("href")||"";
+    const m = href.match(/\/photo\/([^/?#]+)/) ||
+      (/\/trash\/?$/.test(location.pathname) && href.match(/\/trash\/([\w-]+)\/?(?:[?#]|$)/));
     return m ? m[1] : null;
   }
   function thumbUrl(a) {
@@ -61,7 +63,10 @@
         const m = bg.match(/url\(["']?(.*?)["']?\)/);
         if (m) return m[1];
       }
+      if(n.tagName==="IMG" && n.currentSrc?.includes("usercontent"))return n.currentSrc;
       if (n.tagName === "IMG" && n.src && n.src.includes("usercontent")) return n.src;
+      const pending=n.getAttribute("data-src");
+      if(pending && typeof SwipeLibrary!=="undefined" && SwipeLibrary.mediaUrl(pending))return pending;
     }
     return null;
   }
@@ -71,7 +76,11 @@
     const [base, query] = url.split("?");
     return base.replace(/=[^/=]*$/, "") + "=" + size + (query ? "?" + query : "");
   }
-  const visibleTiles = () => [...document.querySelectorAll(TILE_SEL)].filter(isVisible);
+  const visibleTiles = () => {
+    const trash=/\/trash\/?$/.test(location.pathname);
+    const selector=trash ? TILE_SEL+',a[href*="/trash/"]' : TILE_SEL;
+    return [...document.querySelectorAll(selector)].filter(a=>!a.closest(".sf-root") && (!trash||photoId(a)) && isVisible(a));
+  };
   function getScroller() {
     let el = visibleTiles()[0]?.parentElement;
     while (el && el !== document.body) {
@@ -101,15 +110,62 @@
     return null;
   }
   const isVideo = (a) => /^v[ií]deo/i.test(a.getAttribute("aria-label") || "") || /\bv[ií]deo\b/i.test(a.getAttribute("aria-label") || "");
+  // A Photos stack has one checkbox but may move several originals, including
+  // people excluded by the profile. An unknown tile is not a single asset.
+  // Virtualized tiles initially have a URL but no label. Never infer a stack
+  // from this loading state, and never click it while it is ambiguous.
+  const pendingLabel=a=>!a?.getAttribute("aria-label")?.trim();
+  function singleAsset(a){
+    const label=(a.getAttribute("aria-label")||"").trim();
+    return /^(?:foto|v[ií]deo|photo)\s*[-–—]/i.test(label)&&
+      !/(?:bloque de fotos|en secuencia|apilad|pila de fotos|stack|burst|ráfaga|\d+\s+(?:fotos|photos|elementos|items)\b)/i.test(label);
+  }
   // "Foto - Vertical - 18 oct 2021, 13:44:58" → "18 oct 2021, 13:44"
   function tileDate(a) {
     const last = (a.getAttribute("aria-label") || "").split(" - ").pop();
-    return /\d{4}/.test(last) ? last.replace(/:\d\d$/, "") : "";
+    return /\d{4}/.test(last) ? last : "";
   }
 
   // =====================================================================
   // Ajustes (categorías, GPU) — se guardan en el navegador
   // =====================================================================
+  // An account slot (/u/0) alone can point to a different person after login.
+  // If the account menu is unavailable, isolate this page instead of guessing.
+  const slot = () => location.pathname.match(/^\/u\/(\d+)(?:\/|$)/)?.[1] || "0";
+  function identity() {
+    const hidden = new Set();
+    for (const el of document.querySelectorAll('a[href*="accounts.google.com/SignOutOptions"], [aria-label*="Cuenta de Google"], [aria-label*="Google Account"]')) {
+      const email = [el.getAttribute("aria-label"), el.title].join(" ").match(/[^\s()<>:]+@[^\s()<>:]+/);
+      if (!email) continue;
+      const normalized = email[0].toLowerCase();
+      if (isVisible(el)) return normalized;
+      hidden.add(normalized);
+    }
+    // The selection toolbar can hide the account menu.
+    return hidden.size === 1 ? [...hidden][0] : "";
+  }
+  const pageToken = crypto.randomUUID();
+  let scope = "", account = "", accountSlot = "", sessionKey = "", sessionUrl = "";
+  const sameAccount = () => accountSlot === slot() && account === identity();
+  const storageKey = (name) => "swipefotos:v2:" + scope + ":" + name;
+  async function selectAccount() {
+    const email = identity(), currentSlot = slot();
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email || pageToken + currentSlot));
+    const next = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, "0")).join("");
+    if (next !== scope) {
+      scope = next;
+      G = emptyGlobal();
+      S = null;
+      AI.res.clear(); AI.p.clear(); zs.clear();
+      AI.mDel = AI.mArch = AI.prompts = null;
+      AI.n = AI.sinceTrain = 0; AI.acc = null;
+    }
+    account = email;
+    accountSlot = currentSlot;
+    sessionKey = storageKey(searchKey());
+    sessionUrl = location.href;
+  }
+  // Preferences (including GPU) are shared, decisions and indexes are private to the account.
   const SET_KEY = "swipefotos:settings";
   const BUILTIN = [
     { key: "meme", label: "Meme", prompts: ["a meme", "an internet meme with a text caption", "a funny meme image", "a cartoon with text"] },
@@ -137,22 +193,71 @@
   // =====================================================================
   // Memoria global: tus decisiones valen para todas las búsquedas
   // =====================================================================
-  const G_KEY = "swipefotos:global";
+  const globalKey = () => storageKey("global");
   // d: decisión por foto ('del'|'keep'|'arch'), t: cuándo, cat: categoría IA, why: 'dup'|'quality',
   // m: cuándo se marcó en Google Fotos, info: {date, s(búsqueda)}, searches: resumen por búsqueda
-  let G = { d: {}, t: {}, cat: {}, why: {}, m: {}, info: {}, searches: {}, size: {} };
+  const emptyGlobal = () => ({ d: {}, t: {}, cat: {}, why: {}, m: {}, info: {}, searches: {}, size: {} });
+  let G = emptyGlobal();
   async function loadGlobal() {
-    const g = await store.get(G_KEY);
+    const g = await store.get(globalKey());
     if (g) G = { d: {}, t: {}, cat: {}, why: {}, m: {}, info: {}, searches: {}, size: {}, ...g };
   }
-  let gTimer = null;
-  function saveGlobal(now) {
-    clearTimeout(gTimer);
-    if (now) return store.set(G_KEY, G);
-    gTimer = setTimeout(() => store.set(G_KEY, G), 400);
+  // Write decisions on every action. Do not wait on a debounce that can be lost on reload.
+  let pendingWrite = null;
+  function saveGlobal() {
+    const write = store.set(globalKey(), G);
+    pendingWrite = write;
+    const done = () => { if (pendingWrite === write) pendingWrite = null; };
+    write.then(done, () => {
+      done();
+      saveWarning();
+    });
+    return write;
   }
-  const dec = (id) => G.d[id];
+  function saveWarning(reason){
+    if(!root||root.querySelector(".sf-save-alert"))return;
+    const message=reason || (extensionAlive()?"Chrome no pudo guardar el cambio. Revisa tu respaldo antes de cerrar.":"Se actualizó Swipe Fotos. Recarga esta pestaña para continuar.");
+    root.prepend(h("div",{class:"sf-warn sf-row sf-save-alert",role:"alert"},message,
+      btn("Exportar decisiones",()=>exportCsv(false)),btn("Recargar pestaña",()=>location.reload())));
+  }
+  function extensionAlive(){
+    try{return !hasChromeStorage||!!chrome.runtime.id;}catch{return false;}
+  }
+  async function readyForSwipe(active){
+    if(!extensionAlive()){saveWarning();return false;}
+    if(!hasChromeStorage)return true;
+    try{
+      if(pendingWrite)await pendingWrite;
+      const latest=await store.get(globalKey());
+      if(sw!==active||!["swipe","summary"].includes(mode)||!current())return false;
+      const persisted=latest?.d||{};
+      if([...new Set([...Object.keys(persisted),...Object.keys(G.d)])].some(id=>!locked.has(id)&&persisted[id]!==G.d[id])){
+        saveWarning("Otra pestaña cambió tus decisiones. Recarga para verlas. La revisión está en pausa.");
+        return false;
+      }
+      return true;
+    }catch{saveWarning();return false;}
+  }
+  // Roll back only the current swipe if storage rejects the write.
+  async function persistSwipe(id,change){
+    const before=["d","t","why","m","cat","info"].map(k=>[G[k],G[k][id]]);
+    change();
+    try{await saveGlobal();root?.querySelector(".sf-save-alert")?.remove();return true;}
+    catch{
+      for(const [map,v] of before)if(v===undefined)delete map[id];else map[id]=v;
+      return false;
+    }
+  }
+  const dec = (id) => locked.has(id) ? "keep" : G.d[id];
+  async function allowDiscard(ids){
+    if(!account||!hasChromeStorage)return true;
+    const view=root;
+    try{return await SwipeGroups.allow(scope,ids)&&view===root&&current();}
+    catch{alert("No se pudieron comprobar tus personas importantes. Reintenta antes de descartar.");return false;}
+  }
+  const discardIds=choices=>[...choices].filter(([,v])=>v==="del").map(([id])=>id);
   function setDec(id, kind, why) {
+    if (locked.has(id) && kind !== "keep") return;
     G.d[id] = kind;
     G.t[id] = Date.now();
     if (why) G.why[id] = why; else delete G.why[id];
@@ -164,6 +269,7 @@
     AI.p.delete(id);
   }
   function clearDec(id) {
+    if (locked.has(id)) return;
     delete G.d[id]; delete G.t[id]; delete G.why[id]; delete G.m[id];
   }
 
@@ -178,7 +284,7 @@
     if (/^(\/u\/\d+)?\/search\//.test(location.pathname)) return "search:" + searchLabel().toLowerCase();
     return location.pathname;
   }
-  const keyFor = () => "swipefotos:" + searchKey();
+  const keyFor = () => sessionKey;
   let S = null; // { label, items:[{id,thumb,video,date,idx}], history:[id], prior:n, lastMarked:{kind, ids} }
   function indexS() { if (S) S.byId = new Map(S.items.map((it) => [it.id, it])); }
   async function loadState() {
@@ -186,14 +292,14 @@
     if (S && S.decisions) { // formato de la versión 0.3: pasar decisiones a la memoria global
       for (const [id, d] of Object.entries(S.decisions)) if (!G.d[id]) { G.d[id] = d; G.t[id] = S.createdAt || Date.now(); if (S.why && S.why[id]) G.why[id] = S.why[id]; }
       delete S.decisions; delete S.why;
-      saveGlobal(true);
+      saveGlobal();
     }
     indexS();
     return S;
   }
   const saveState = () => { if (!S) return; const { byId, ...rest } = S; return store.set(keyFor(), rest); };
   const undecided = () => S.items.filter((it) => !dec(it.id));
-  const countIn = (kind) => S.items.filter((it) => dec(it.id) === kind).length;
+  const countIn = (kind) => deck().items.filter((it) => dec(it.id) === kind).length;
 
   // =====================================================================
   // IA local (ver ai-engine.js / offscreen.js)
@@ -204,7 +310,7 @@
     typeof window.__swipeFotosAiStub === "function" || (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
   async function aiCall(msg) {
     if (typeof window.__swipeFotosAiStub === "function") return window.__swipeFotosAiStub(msg);
-    return chrome.runtime.sendMessage({ ...msg, target: "ai" });
+    return chrome.runtime.sendMessage({ ...msg, scope, target: "ai" });
   }
   async function thumbDataUrl(thumb) {
     const r = await fetch(sizedUrl(thumb, "w224-h224-c"), { credentials: "include" });
@@ -263,8 +369,8 @@
     if (!r || !p) return "";
     const q = (isBlurry(r) ? " · se ve borrosa" : "") + (isDark(r) ? " · muy oscura" : "");
     const kind = p.arch > p.del ? `${Math.round(p.arch * 100)} % archivar` : `${Math.round(p.del * 100)} % eliminar`;
-    if (AI.mDel || AI.mArch) return `🤖 Según tu gusto: ${kind} · parece ${p.label.toLowerCase()}${q}`;
-    return `🤖 Parece ${p.label.toLowerCase()} (${Math.round(p.catProb * 100)} %)${q}`;
+    if (AI.mDel || AI.mArch) return `Según tu gusto: ${kind} · parece ${p.label.toLowerCase()}${q}`;
+    return `Parece ${p.label.toLowerCase()} (${Math.round(p.catProb * 100)} %)${q}`;
   }
 
   // Aprende de TODAS tus decisiones (de cualquier búsqueda), excepto repetidas/borrosas.
@@ -332,7 +438,7 @@
   async function afterGrid() {
     retrain();
     reorderQueue();
-    saveGlobal(true);
+    saveGlobal();
     await saveState();
     if (pendingAiWork()) showAiOverview(); else showSwipe();
   }
@@ -342,6 +448,9 @@
   // =====================================================================
   let root = null;
   let mode = null;
+  let stopSelection = null;
+  let stopMonthly = null;
+  let closeDigUp = null;
 
   function h(tag, attrs = {}, ...kids) {
     const el = document.createElement(tag);
@@ -358,29 +467,161 @@
   }
   const btn = (label, onclick, cls = "") => h("button", { class: "sf-btn " + cls, onclick: () => onclick() }, label);
 
+  // Shared line icons. Use SVG nodes so Google Photos' Trusted Types stay intact.
+  const paths = {
+    play:"M6 4a1 1 0 0 1 1.5-.86l13 8a1 1 0 0 1 0 1.72l-13 8A1 1 0 0 1 6 20Z",
+    bin:"M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7",
+    archive:"M3 4h18v5H3zM5 9v11h14V9M10 13h4",
+    share:"M12 15V2m-5 5 5-5 5 5M6 10H4v11h16V10h-2",
+    download:"M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+    undo:"M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2",
+    check:"m4 12 5 5L20 6",
+    people:"M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M9 10a4 4 0 1 0 0-8 4 4 0 1 0 0 8M17 3a4 4 0 0 1 0 7.6M22 21v-2a5 5 0 0 0-3-4.6",
+    help:"M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0ZM9 9a3 3 0 1 1 4 2.8Q12 12 12 14m0 3v.1",
+    clock:"M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0ZM12 6v6l4 2",
+    burst:"M2 7v10M5 5v14M10 4h10q2 0 2 2v12q0 2-2 2H10q-2 0-2-2V6q0-2 2-2Z",
+    refresh:"M21 4v6h-6M3 20v-6h6m11.8-4A9 9 0 0 0 4 8m-.8 6A9 9 0 0 0 20 16",
+    activity:"M2 12h5l3-8 4 16 3-8h5",
+    all: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM3 16l5-5 4 4 3-3 6 6M16 8a1 1 0 1 0 0 .01",
+    junk: "M10 4l2.4 6.6L19 13l-6.6 2.4L10 22l-2.4-6.6L1 13l6.6-2.4L10 4Zm9-2v6m-3-3h6",
+    dup: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM4 16a2 2 0 0 1-1-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 1",
+    screenshot: "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM10 5h4m-3 14h2",
+    low: "M12 3a9 9 0 1 0 9 9 8 8 0 0 1-9-9Zm6 0v5m-2.5-2.5h5",
+    heavy: "M5 5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm11 5 5-3v10l-5-3",
+    document: "M13 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9l-6-6Zm0 0v6h6M9 13h6m-6 4h5",
+    chosen: "M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM8 12l3 3 5-6",
+    calendar: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2-3v6m10-6v6M3 11h18m-13 4h2m4 0h2",
+    zoom: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6M7 10h6m-3-3v6",
+    search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
+    chart: "M4 4v16h16M9 16v-5m5 5V4m5 12V8",
+    tune: "M4 7h3m4 0h9M4 17h9m4 0h3M11 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
+    shield: "M12 2 4 6v5c0 5 4 9 8 11 4-2 8-6 8-11V6l-8-4Zm-3 10 2 2 4-5",
+    storage: "M4 7c0-5 16-5 16 0S4 12 4 7Zm0 0v10c0 5 16 5 16 0V7M4 12c0 5 16 5 16 0",
+    back: "M20 12H4m7-7-7 7 7 7",
+    arrow: "m9 5 7 7-7 7",
+    x: "M6 6l12 12M18 6 6 18",
+    review: "M4 5h7M4 10h5M4 15h3M11 16l3 3 7-9",
+    sort:"M4 6h11M4 12h8M4 18h5M18 5v14m-4-4 4 4 4-4",
+    pickAll:"M8 3h8a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5V8a5 5 0 0 1 5-5ZM7 12l3 3 7-7",
+    cards:"M5 6l-3 1 3 13 4-1M19 6l3 1-3 13-4-1M7 3h10v14H7zM10 10h4m-2-2 2 2-2 2",
+    minus:"M5 12h14",plus:"M5 12h14M12 5v14",
+    clear:"M4 9l7-7 10 10-7 7H9l-7-7 2-3ZM6 7l10 10m-6 4h11",
+    face:"M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0ZM8 10v1m8-1v1m-8 3q4 5 8 0",
+    grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  };
+  function icon(name) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg"), path = document.createElementNS(ns, "path");
+    const attrs = { viewBox: "0 0 24 24", width: "20", height: "20", fill: "none", stroke: "currentColor",
+      "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "sf-icon" };
+    for (const [key, val] of Object.entries(attrs)) svg.setAttribute(key, val);
+    path.setAttribute("d", paths[name]);
+    svg.append(path);
+    return svg;
+  }
+  const brand = onHome => h(account && hasChromeStorage ? "button" : "div",
+    account && hasChromeStorage ? {class:"sf-brand",type:"button",title:"Ir al panel principal",
+      "aria-label":"Swipe Fotos · Ir al panel principal",onclick:()=>{if(current())onHome();}} : {class:"sf-brand"},
+    h("span", {}, icon("all")), "Swipe Fotos");
+  const iconBtn = (name, label, fn, cls = "") => btn([icon(name), label], fn, cls);
+  const headerWithHome = (onHome,onBack,...actions) => h("div", { class: "sf-header" },
+    h("div",{class:"sf-actions"},h("button",{type:"button",class:"sf-btn sf-back","aria-label":"Atrás",title:"Atrás",onclick:onBack},icon("back")),brand(onHome)),
+    actions.length?h("div", { class: "sf-actions" }, ...actions):null);
+  const headerBar = (...actions) => headerWithHome(()=>showCenter(),closeOverlay,...actions);
+
   function openOverlay() {
     closeOverlay();
-    root = h("div", { class: "sf-root", tabindex: "-1" });
+    root = h("div", { class: "sf-root", tabindex: "-1", role: "dialog", "aria-modal": "true", "aria-label": "Swipe Fotos" });
     document.body.append(root);
     root.focus();
   }
+  let pruneBin=null;
   function closeOverlay() {
+    pruneBin=null;
+    closeShare?.(false);
+    if (stopSelection) stopSelection();
+    if (stopMonthly) stopMonthly();
+    if (closeDigUp) { closeDigUp(); closeDigUp = null; }
     if (root) { root.querySelectorAll("video").forEach((v) => v.pause()); root.remove(); }
     root = null;
+    subset = sw = null;
     mode = null;
   }
   const panel = (...kids) => { const p = h("div", { class: "sf-panel" }, ...kids); root.append(p); return p; };
   const page = (...kids) => { const p = h("div", { class: "sf-summary" }, ...kids); root.append(p); return p; };
 
+  // Progress panels share a determinate ring. A scanner without a known
+  // denominator shows an activity indicator instead of a made-up percentage.
+  function activityPanel(title,status,progress,control,detail){
+    const face=h("b",{},progress?"0 %":icon("search"));
+    const dial=h("div",{class:"sf-dial"+(progress?"":" sf-indeterminate"),"aria-hidden":"true"},face);
+    if(progress){
+      progress.classList.add("sf-native-progress");
+      progress.setAttribute("aria-label","Progreso");
+      const update=()=>{
+        const pct=Math.max(0,Math.min(100,progress.value/progress.max*100));
+        dial.style.setProperty("--turn",pct+"%");
+        face.textContent=(pct<100?Math.floor(pct):100)+" %";
+      };
+      new MutationObserver(update).observe(progress,{attributes:true,attributeFilter:["value","max"]});
+      update();
+    }
+    const p=panel(h("div",{class:"sf-brand"},h("span",{},icon("all")),"Swipe Fotos"),dial,title,
+      status,progress,detail,h("div",{class:"sf-task-foot"},control));
+    p.classList.add("sf-task");
+  }
+
   // Bloquea atajos de Google Fotos mientras la revisión está abierta.
   window.addEventListener("keydown", (e) => {
     if (!root) return;
+    if(root.querySelector("dialog.st-advice[open]")){
+      e.stopImmediatePropagation();
+      if(e.key==="Escape"){e.preventDefault();root.querySelector("dialog.st-advice[open]").close();}
+      return;
+    }
+    if(["center","digup"].includes(mode)&&typeof SwipeFlow!=="undefined"&&SwipeFlow.quickLook(root,e,h,sizedUrl)){
+      e.stopImmediatePropagation();return;
+    }
+    if (closeShare) {
+      e.stopImmediatePropagation();
+      if(e.key==="Escape"){e.preventDefault();closeShare();}
+      return;
+    }
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || "");
+    if (e.key === "Escape" && stopMonthly) { e.stopImmediatePropagation(); e.preventDefault(); stopMonthly(); return; }
+    // The capture listener prevents Google Photos shortcuts and also runs
+    // before the panel's input handlers. Forward only the panel's search Enter.
+    if(mode==="center"&&e.key==="Enter"&&e.target.type==="search"&&
+       root.contains(e.target)&&typeof e.target.onkeydown==="function"){
+      e.stopImmediatePropagation();
+      if(e.isComposing)return;
+      e.preventDefault();
+      if(!e.repeat)e.target.onkeydown(e);
+      return;
+    }
+    if(mode==="digup"&&e.key==="Enter"&&e.target.closest?.(".sf-conditions")&&e.target.type==="text"){
+      e.stopImmediatePropagation();e.preventDefault();root.querySelector(".sf-conditions .sf-primary")?.click();return;
+    }
+    if (typing && e.key === "Enter" && (mode === "digup" || mode === "overview" || mode === "center") && e.target.type === "text") {
+      e.stopImmediatePropagation(); e.preventDefault();
+      e.target.closest(".sf-row")?.querySelector("button")?.click();
+      return;
+    }
     e.stopPropagation();
     e.stopImmediatePropagation();
-    if (typing) return;
+    if (e.key === "Escape" && stopSelection) { e.preventDefault(); stopSelection(); return; }
+    if (typing && e.key !== "Escape") return;
+    if(e.key==="Escape"&&(mode==="digup"||mode==="center")){
+      const viewOptions=root.querySelector(".st-modes [aria-expanded=true]");
+      if(viewOptions){e.preventDefault();viewOptions.click();viewOptions.focus();return;}
+      const reset=root.querySelector(".sf-clear-selection:not([hidden])");
+      if(reset){e.preventDefault();reset.click();return;}
+      const exit=root.querySelector(".sc-close");
+      if(exit){e.preventDefault();exit.click();return;}
+    }
+    if (e.key === "Escape" && subset) { e.preventDefault(); return backFromSwipe(); }
+    if (e.key === "Escape" && mode !== "swipe") { closeOverlay(); return; }
     if (mode === "swipe") onSwipeKey(e);
-    else if (e.key === "Escape") closeOverlay();
   }, true);
   ["keyup", "keypress"].forEach((t) =>
     window.addEventListener(t, (e) => { if (root) { e.stopPropagation(); e.stopImmediatePropagation(); } }, true));
@@ -388,10 +629,30 @@
   // =====================================================================
   // Botón flotante y panel de inicio
   // =====================================================================
-  const launcher = h("button", { class: "sf-launcher", title: "Swipe Fotos" }, "🔥 Revisar");
-  launcher.addEventListener("click", () => start());
+  const launcher=h("div",{class:"sf-dock"});
+  const reviewLaunch=h("button",{class:"sf-launcher",title:"Swipe Fotos"},icon("all"),"Revisar");
+  launcher.append(reviewLaunch);
+  async function launchPanel() {
+    if(root || !hasChromeStorage)return;
+    await start();
+    if(mode==="hub" && account && current())showCenter();
+  }
+  const onGrid = () => !/\/(?:trash(?:\/|$)|photo\/|people\/?$)/.test(location.pathname) && visibleTiles().length>0;
+  const direct=h("button",{class:"sf-launcher sf-direct",title:"Deslizar las fotos de esta página",onclick:async()=>{
+    if(root||!onGrid())return;
+    await start();
+    if(mode==="hub"&&current()&&onGrid())collect(true,"swipe");
+  }},"Swipe");
+  if(hasChromeStorage)launcher.append(direct,h("button",{class:"sf-launcher sf-direct",onclick:launchPanel},icon("grid"),"Panel"));
+  reviewLaunch.addEventListener("click", () => start());
   setInterval(() => {
-    const show = !root && visibleTiles().length > 0;
+    if(!extensionAlive()){
+      launcher.remove();
+      if(root)saveWarning();
+      return;
+    }
+    const show = !root && !watchingQueue && (visibleTiles().length > 0 || (hasChromeStorage && identity()));
+    if(show)direct.hidden=!onGrid();
     if (show && !launcher.isConnected) document.body.append(launcher);
     if (!show && launcher.isConnected) launcher.remove();
   }, 1000);
@@ -402,45 +663,108 @@
     try { flag = sessionStorage.getItem("swipefotos:autostart"); sessionStorage.removeItem("swipefotos:autostart"); } catch {}
     if (!flag) return;
     for (let i = 0; i < 30 && !visibleTiles().length; i++) await sleep(1000);
-    if (visibleTiles().length) start(true);
-    else { await loadGlobal(); openOverlay(); panel(h("h2", {}, "Sin resultados"), h("p", {}, "Google Fotos no mostró fotos para esa fecha."), btn("Cerrar", closeOverlay)); }
+    if (visibleTiles().length) start(true, flag);
+    else { openOverlay(); panel(h("h2", {}, "Sin resultados"), h("p", {}, "Google Fotos no mostró fotos para esa fecha."), btn("Cerrar", closeOverlay)); }
   })();
 
-  async function start(auto) {
+  async function start(auto, requestedMonth) {
+    if (mode === "mark" || mode === "unmark") return;
+    if (pendingWrite) await pendingWrite;
+    await selectAccount();
+    if (requestedMonth && requestedMonth !== "1" && MONTHS.includes(requestedMonth.split(" ")[0])) {
+      sessionKey = storageKey("search:" + requestedMonth);
+    }
     await Promise.all([loadSettings(), loadGlobal()]);
+    await loadProtected();
     await loadState();
+    const legacy = account && S ? await store.get("swipefotos:global") : null;
+    const recoverable = legacy?.d ? S.items.filter(it => !dec(it.id) && ["keep", "del", "arch"].includes(legacy.d[it.id])) : [];
     openOverlay();
     mode = "hub";
-    if (auto && !S) return collect(false);
-    const tools = h("div", { class: "sf-row" },
-      btn("📅 Revisar por fecha", showDatePicker),
-      btn("⚙️ Ajustes", showSettings),
-      btn("📊 Estadísticas", showStats),
-      btn("🛟 Selección y respaldo", showSafety),
-      btn("Cerrar", closeOverlay));
-    if (S && S.items && S.items.length) {
-      const done = S.items.length - undecided().length;
-      panel(h("h2", {}, `Swipe Fotos · ${S.label || searchLabel()}`),
-        h("p", {}, `Revisión guardada: ${done} de ${S.items.length} fotos decididas.`),
-        h("div", { class: "sf-row" },
-          btn("Continuar", () => (done >= S.items.length ? showSummary() : analyzePhase()), "sf-primary"),
-          btn("⚖️ Por peso", showBySize),
-          btn("Volver a leer resultados", () => collect(true)),
-          btn("Empezar de cero", resetSession, "sf-danger-outline")),
-        tools);
-    } else {
-      const n = Object.keys(G.d).length;
-      panel(h("h2", {}, `Swipe Fotos · ${searchLabel()}`),
-        n ? h("p", { class: "sf-muted" }, `Llevas ${n} fotos decididas en total; las que ya decidiste no se vuelven a preguntar.`) : null,
-        h("div", { class: "sf-row" }, btn("Revisar estos resultados", () => collect(false), "sf-primary")),
-        tools);
+    if (/\/trash(?:\/|$)/.test(location.pathname)) {
+      panel(headerBar(), h("h2", {}, "Papelera de Google Fotos"),
+        h("p", {}, "Vuelve a la biblioteca para iniciar una revisión."),
+        btn("Abrir biblioteca",()=>location.assign(accountPath()+"/"),"sf-primary"),
+        account && hasChromeStorage ? btn("Centro de limpieza", showCenter) : null);
+      return;
     }
+    if (auto && !S) return collect(false);
+    const view = root;
+    const tools = account && hasChromeStorage;
+    const lib = tools ? await SwipeLibrary.overview(scope) : null;
+    if (root !== view) return;
+    const saved = !!S?.items.length;
+    const done = saved ? S.items.length - undecided().length : 0;
+    const review = saved ? () => done === S.items.length ? showSummary() : analyzePhase() : () => collect(false);
+    const info = saved ? done.toLocaleString("es-CO") + " de " + S.items.length.toLocaleString("es-CO") + " revisadas" :
+      "Decide cuáles conservar, archivar o eliminar.";
+    const actions = h("div", { class: "sf-shortcuts" });
+    const shortcut = (glyph, label, fn) => actions.append(iconBtn(glyph, label, fn, "sf-quiet"));
+    if(tools&&onGrid()){
+      shortcut("people","Guardar como filtro",saveFilterGroup);
+      if(SwipeGroups.path(location.pathname)){
+        const sample=[...new Set(visibleTiles().map(photoId).filter(Boolean))];
+        const groups=await SwipeGroups.list(scope);
+        if(root!==view||!current())return;
+        for(const [key,g] of groups){
+          if(!g.source&&SwipeGroups.overlaps(sample,g.ids))
+            shortcut("people","Vincular "+g.name,()=>readFilterGroup(g.name,key));
+        }
+      }
+    }
+    if (tools) shortcut("bin","Papelera local",()=>showCenter(null,"bin"));
+    if (tools) shortcut("storage", "Sincronizar Google Fotos", syncOptions);
+    if (account && aiAvailable()) shortcut("search", "Buscar con DigUp", showDigUp);
+    shortcut("calendar", "Revisar por fecha", showDatePicker);
+    shortcut("chart", "Estadísticas", showStats);
+    shortcut("shield", "Selección y respaldo", showSafety);
+    const home = panel(
+      headerBar(iconBtn("tune", "Ajustes", showSettings, "sf-quiet")),
+      h("section", { class: "sf-hero" },
+        h("div", { class: "sf-kicker" }, "Búsqueda actual"),
+        h("h2", {}, S?.label || searchLabel()), h("p", {}, info),
+        saved ? h("progress", { max: S.items.length, value: String(done), "aria-label": "Revisión" }) : null,
+        h("div", { class: "sf-row" },
+          iconBtn("review", saved ? "Continuar" : "Revisar estos resultados", review, "sf-primary"),
+          tools && onGrid() ? btn("Swipe directo",()=>collect(true,"swipe"),"sf-ai") : null,
+          tools && onGrid() ? btn("Duplicados de esta página",()=>collect(true,"compare")) : null,
+          done && done < S.items.length ? btn("Ver resumen", showSummary) : null,
+          saved ? btn("Por peso", showBySize) : null)),
+      tools ? h("button", { class: "sf-library-link", onclick: showCenter },
+        h("span", { class: "sc-glyph" }, icon("grid")),
+        h("span", {}, h("b", {}, "Centro de limpieza"),
+          h("small", {}, lib.count ? lib.count.toLocaleString("es-CO") + " elementos en el índice de Chrome" : "Empieza por indexar un mes de Google Fotos."),
+          lib.pending ? h("small", {}, "Recorrido pausado · " + lib.pending + " meses por completar") : null),
+        icon("arrow")) : null,
+      !account ? h("p", { class: "sf-warn" }, "No se pudo identificar tu cuenta. Esta revisión solo estará disponible en esta página. Recarga cuando veas el menú de Google.") : null,
+      actions,
+      h("div", { class: "sf-memory" }, icon("storage"),
+        account ? Object.keys(G.d).length.toLocaleString("es-CO") + " decisiones guardadas en este perfil" : "Revisión temporal"));
+    home.classList.add("sf-home");
+    if (saved) {
+      const extra = h("details", { class: "sf-extra" }, h("summary", {}, "Opciones de esta búsqueda"),
+        h("div", { class: "sf-row" },
+          btn("Volver a leer resultados", () => collect(true)),
+          btn("Empezar de cero", resetSession, "sf-danger-outline")));
+      home.append(extra);
+    }
+    if (recoverable.length) home.append(btn("Recuperar decisiones anteriores (" + recoverable.length + ")", async () => {
+      if (!sameAccount() || !confirm("¿Recuperar las decisiones de la versión anterior que coinciden con esta búsqueda? Podrás revisarlas en el resumen.")) return;
+      for (const it of recoverable) {
+        setDec(it.id, legacy.d[it.id], legacy.why?.[it.id]);
+        G.t[it.id] = legacy.t?.[it.id] || Date.now();
+        S.history.push(it.id);
+      }
+      await Promise.all([saveGlobal(), saveState()]);
+      showSummary();
+    }));
   }
 
+
   async function resetSession() {
-    if (!confirm("¿Olvidar las decisiones de ESTA búsqueda? (Tus fotos no se tocan; las decisiones de otras búsquedas se mantienen.)")) return;
+    if (!confirm("¿Olvidar las decisiones de estas fotos en todas las búsquedas de esta cuenta? Tus fotos se conservan.")) return;
     if (S) for (const it of S.items) clearDec(it.id);
-    saveGlobal(true);
+    saveGlobal();
     await store.remove(keyFor());
     S = null;
     collect(false);
@@ -449,7 +773,130 @@
   // =====================================================================
   // Fase 1: leer todos los resultados
   // =====================================================================
-  async function collect(keep) {
+  async function scanGrid(active, update, strict = false, streaming = null, {idsOnly = false} = {}) {
+    const items = [], seen = new Set(), missing = new Map(), scroller = getScroller();
+    function harvest() {
+      const tiles=visibleTiles();
+      let waiting=tiles.length===0;
+      for (const a of tiles) {
+        const id = photoId(a);
+        if (!id || seen.has(id)) continue;
+        // Los filtros usan el enlace estable, incluso cuando la miniatura no se carga.
+        if (idsOnly) { seen.add(id); items.push({id}); continue; }
+        if (streaming && items.length>=streaming.limit) break;
+        const thumb = streaming?.trash ? null : thumbUrl(a);
+        if (!thumb && !streaming?.trash) {
+          missing.set(id,{id,thumb:null,date:tileDate(a),video:isVideo(a),groupedTile:pendingLabel(a)?undefined:!singleAsset(a)});
+          const r=a.getBoundingClientRect();
+          if(r.top<innerHeight && r.bottom>0)waiting=true;
+          continue;
+        }
+        missing.delete(id);
+        seen.add(id);
+        items.push({ id, thumb, video: isVideo(a), date: tileDate(a), groupedTile:pendingLabel(a)?undefined:!singleAsset(a), idx: items.length });
+      }
+      update(items.length+(streaming?missing.size:0));
+      return waiting;
+    }
+    scrollTo(scroller, 0);
+    await sleep(600);
+    let stuck = 0, sent = 0;
+    while (active()) {
+      let waiting=harvest();
+      for(let retry=0;(streaming || idsOnly) && active() && waiting && retry<(idsOnly?14:3);retry++){
+        await sleep(220);
+        waiting=harvest();
+      }
+      if (idsOnly && waiting && active()) throw Error("Google Fotos no cargó los enlaces. Vuelve a intentarlo.");
+      if (streaming && (items.length - sent >= 24 || items.length>=streaming.limit)) {
+        await streaming.flush(items.slice(sent)); sent=items.length;
+        if (sent>=streaming.limit) break;
+      }
+      const before = scroller.scrollTop;
+      scrollTo(scroller, before + scroller.clientHeight * 0.8);
+      await sleep(450);
+      if (scroller.scrollTop > before + 2) { stuck = 0; continue; }
+      await sleep(700);
+      if (!active()) break;
+      harvest();
+      if (++stuck >= 4) {
+        if (strict && scroller.scrollTop + scroller.clientHeight + 3 < scroller.scrollHeight) throw Error(idsOnly ? "Google Fotos dejó de cargar los resultados. Vuelve a intentarlo." : "La cuadrícula dejó de avanzar. Reintenta este mes.");
+        break;
+      }
+    }
+    if (active() && streaming && sent < items.length) await streaming.flush(items.slice(sent));
+    if (active()) scrollTo(scroller, 0);
+    if (streaming && active() && missing.size) {
+      const pending=[...missing.values()].slice(0,streaming.limit-items.length);
+      for(let i=0;i<pending.length&&active();i+=250)await streaming.flush(pending.slice(i,i+250));
+    }
+    if (!streaming && strict && missing.size) throw Error("Faltan " + missing.size + " miniaturas. Reintenta este mes.");
+    return items;
+  }
+
+  async function saveFilterGroup(){
+    if(!account||!current()||!onGrid())return;
+    const name=prompt("Elige un nombre para este grupo local de fotos. Por ejemplo, Luna o Cartagena. Se guardan solo los identificadores leídos en esta página.")?.trim();
+    if(!name)return;
+    readFilterGroup(name);
+  }
+
+  async function readFilterGroup(name,linkKey){
+    if(!current()||!onGrid())return;
+    openOverlay();mode="collect";
+    const view=root,status=h("p",{role:"status"},"Leyendo esta página…");
+    activityPanel(h("h2",{},"Guardar como filtro"),status,null,btn("Cancelar",closeOverlay));
+    try{
+      const active=()=>view===root&&current();
+      const rows=await scanGrid(active,n=>{status.textContent=n+" elementos leídos";},true,null,{idsOnly:true});
+      if(!active())return;
+      if(!rows.length)throw Error("No hay fotos en esta página.");
+      const saved=await tell("filterSave",{key:linkKey||storageKey("filterGroup:"+crypto.randomUUID()),link:!!linkKey,name,ids:rows.map(it=>it.id)});
+      if(!saved)throw Error(linkKey?"El grupo no coincide con esta página. Se conservó tu filtro.":"No se pudo guardar el filtro local.");
+      if(!active())return;
+      view.replaceChildren();
+      panel(h("h2",{},"Filtro guardado · "+saved.count+" elementos"),
+        saved.auto?h("p",{},"Actualización automática activa · "+name):null,
+        h("p",{},"En DigUp abre Filtros y exclusiones y elige Excluir o Incluir solo. Si ya tenías el buscador abierto, pulsa Actualizar grupos."),
+        btn("Buscar con DigUp",showDigUp,"sf-primary"),btn("Cerrar",closeOverlay));
+    }catch(e){
+      if(root!==view)return;
+      view.replaceChildren();
+      panel(h("h2",{},"No se guardó el filtro"),h("p",{role:"alert"},e.message),
+        btn("Reintentar",()=>readFilterGroup(name,linkKey),"sf-primary"),btn("Cerrar",closeOverlay));
+    }
+  }
+
+  async function refreshFilter(ticket){
+    const report=ids=>chrome.runtime.sendMessage({target:"library",action:"filterResult",
+      scope:ticket.scope,key:ticket.key,run:ticket.run,ids});
+    let ids=[];
+    try{
+      for(let n=0;n<50&&!identity();n++)await sleep(400);
+      await selectAccount();
+      const correct=()=>account&&scope===ticket.scope&&current()&&location.href==="https://photos.google.com"+ticket.source;
+      if(!correct())return;
+      openOverlay();mode="worker";
+      document.title="Swipe Fotos · Actualizando filtro";
+      const view=root,status=h("p",{role:"status"},"Leyendo el grupo…");
+      activityPanel(h("h2",{},"Actualizando filtro"),status,null,btn("Cancelar",closeOverlay));
+      const active=()=>view===root&&correct();
+      for(let n=0;n<40&&active()&&!visibleTiles().length;n++)await sleep(400);
+      if(!active()||!onGrid())return;
+      const rows=await scanGrid(active,n=>{status.textContent=n+" elementos leídos";},true,null,{idsOnly:true});
+      if(active())ids=rows.map(it=>it.id);
+    }catch{ids=[];}
+    finally{
+      const ok=await report(ids).catch(()=>false);
+      await chrome.runtime.sendMessage({target:"library",action:"finished",scope:ticket.scope,run:ticket.run}).catch(()=>{});
+      if(root&&mode==="worker"){
+        root.replaceChildren();
+        panel(h("h2",{},ok?"Filtro actualizado":"Se conservó el filtro anterior"),btn("Cerrar",closeOverlay));
+      }
+    }
+  }
+
+  async function collect(keep, digup = false) {
     openOverlay();
     mode = "collect";
     const status = h("p", {}, "Leyendo resultados… 0 fotos");
@@ -459,33 +906,14 @@
       btn("Detener y revisar las que llevo", () => (stop = true)));
     root.classList.add("sf-see-through");
 
+    const view = root;
     const prev = keep && S ? S : null;
-    const items = [];
-    const seen = new Set();
-    const harvest = () => {
-      for (const a of visibleTiles()) {
-        const id = photoId(a);
-        if (!id || seen.has(id)) continue;
-        const thumb = thumbUrl(a);
-        if (!thumb) continue; // aún sin cargar; se recoge en la siguiente pasada
-        seen.add(id);
-        items.push({ id, thumb, video: isVideo(a), date: tileDate(a), idx: items.length });
-      }
-    };
-    const scroller = getScroller();
-    scrollTo(scroller, 0);
-    await sleep(600);
-    let stuck = 0;
-    while (!stop) {
-      harvest();
-      status.textContent = `Leyendo resultados… ${items.length} fotos`;
-      const before = scroller.scrollTop;
-      scrollTo(scroller, before + scroller.clientHeight * 0.8);
-      await sleep(450);
-      if (scroller.scrollTop <= before + 2) { stuck++; await sleep(700); harvest(); if (stuck >= 4) break; } else stuck = 0;
-    }
-    harvest();
-    scrollTo(scroller, 0);
+    const items = await scanGrid(() => !stop && root === view && current(), n => {
+      status.textContent = "Leyendo resultados… " + n + " fotos";
+    });
+    if (root !== view) return;
+    if (!current()) return closeOverlay();
+    const seen = new Set(items.map(it => it.id));
     root.classList.remove("sf-see-through");
 
     if (!items.length) {
@@ -504,9 +932,12 @@
     };
     indexS();
     G.searches[searchKey()] = { label, n: items.length, at: Date.now() };
-    saveGlobal(true);
+    saveGlobal();
     await saveState();
-    analyzePhase();
+    if (root !== view) return;
+    if (digup==="swipe") return showSwipe();
+    if (digup==="compare") return showCenter(new Set(items.map(i=>i.id)));
+    if (digup) showDigUp(); else analyzePhase();
   }
 
   // =====================================================================
@@ -518,19 +949,22 @@
     mode = "analyze";
     const status = h("p", {}, "Preparando la IA…");
     const bar = h("div", { class: "sf-bar-fill" });
+    const view = root;
     let skip = false;
-    panel(h("h2", {}, "🤖 Analizando con IA"), status, h("div", { class: "sf-bar" }, bar),
+    panel(h("h2", {}, "Analizando con IA"), status, h("div", { class: "sf-bar" }, bar),
       h("p", { class: "sf-muted" }, "La primera vez se descarga el modelo (unos 150 MB" + (SET.gpu ? ", más 176 MB para la GPU" : "") + "). Después queda guardado en Chrome. Tus fotos no salen de tu computador."),
       h("div", { class: "sf-row" }, btn("Saltar la IA", () => (skip = true))));
     try {
       // 1) resultados guardados: los de esta búsqueda y los de tus decisiones anteriores (para aprender)
       const recent = Object.keys(G.d).sort((a, b) => (G.t[b] || 0) - (G.t[a] || 0)).slice(0, 1500);
       const want = [...new Set([...S.items.map((it) => it.id), ...recent])].filter((id) => !AI.res.has(id));
-      for (let i = 0; i < want.length && !skip; i += 300) {
+      for (let i = 0; i < want.length && !skip && view === root; i += 300) {
         const r = await aiCall({ type: "cached", ids: want.slice(i, i + 300) });
+        if (root !== view) return;
         if (r && r.ok) for (const x of r.results) AI.res.set(x.id, x);
       }
       // 2) cargar el modelo (mostrando la descarga)
+      if (view !== root) return;
       if (!skip) {
         let initDone = false;
         const initP = aiCall({ type: "init", gpu: SET.gpu }).then((r) => {
@@ -538,25 +972,28 @@
           if (!r || !r.ok) throw new Error((r && r.error) || "no se pudo cargar la IA");
           AI.device = r.device;
         });
-        while (!initDone && !skip) {
+        while (!initDone && !skip && view === root) {
           const st = await aiCall({ type: "status" }).catch(() => null);
           const pr = st && st.progress;
           status.textContent = pr && pr.total ? `Descargando modelo… ${Math.round(pr.loaded / 1e6)} de ${Math.round(pr.total / 1e6)} MB` : "Cargando el modelo…";
           if (pr && pr.total) bar.style.width = (100 * pr.loaded) / pr.total + "%";
           await Promise.race([initP, sleep(800)]);
         }
+        if (view !== root) { initP.catch(() => {}); return; }
         if (!skip) { await initP; await ensurePrompts(); }
       }
       // 3) analizar las que faltan, de a 8
       const todo = S.items.filter((it) => !AI.res.has(it.id));
       const t0 = Date.now();
-      for (let i = 0; i < todo.length && !skip; i += 8) {
+      for (let i = 0; i < todo.length && !skip && view === root; i += 8) {
         const batch = todo.slice(i, i + 8);
         const images = (await Promise.all(batch.map(async (it) => {
           try { return { id: it.id, dataUrl: await thumbDataUrl(it.thumb) }; } catch { return null; }
         }))).filter(Boolean);
+        if (root !== view) return;
         if (images.length) {
           const r = await aiCall({ type: "analyze", images });
+          if (root !== view) return;
           if (!r || !r.ok) throw new Error((r && r.error) || "error de la IA");
           for (const x of r.results) if (!x.error) AI.res.set(x.id, x);
         }
@@ -566,11 +1003,13 @@
         bar.style.width = (100 * done) / todo.length + "%";
       }
     } catch (e) {
+      if (view !== root) return;
       root.replaceChildren();
       panel(h("h2", {}, "La IA no pudo arrancar"), h("p", { class: "sf-warn" }, String(e.message || e)),
         h("p", {}, "Puedes seguir revisando sin IA."), btn("Revisar sin IA", showSwipe, "sf-primary"));
       return;
     }
+    if (view !== root) return;
     zs.clear();
     if (AI.prompts) for (const it of S.items) { const z = zsOf(it.id); if (z && !G.cat[it.id]) G.cat[it.id] = z.label; }
     retrain();
@@ -579,6 +1018,26 @@
     if (!undecided().length) return showSummary(); // todo decidido (p. ej. en otras búsquedas)
     if (skip || !AI.prompts || !AI.res.size) return showSwipe();
     showAiOverview();
+  }
+
+  function showDigUp(initialQuery = "", fromCenter = false,initialExclude="") {
+    if (!account || !sameAccount() || sessionUrl !== location.href) return start();
+    openOverlay();
+    mode = "digup";
+    const view = root;
+    const quit=h("button",{type:"button",title:"Cerrar","aria-label":"Cerrar",class:"sf-btn sc-close",onclick:closeOverlay},icon("x"));
+    closeDigUp = SwipeDigUp.open({
+      info:G.info,reasons:G.why,
+      h, btn, icon, page, scope, accountPath: accountPath(), initialQuery, initialExclude, measure: fetchSize,
+      valid: () => view === root && sameAccount() && sessionUrl === location.href,
+      items: digItems(S?.items || []),
+      collect: () => collect(false, true),
+      back: fromCenter ? showCenter : () => start(),
+      canSelect:id=>!locked.has(id)&&!G.m[id]&&dec(id)!=="del",
+      sendLocal:(items,origin,live)=>saveDecisions(view,new Map(items.map(it=>[it.id,"del"])),items,false,origin,live),
+      similar:(it,text)=>showCenter(null,{reference:it,returnTo:()=>showDigUp(text,fromCenter)}),
+      decision:dec, openBin:()=>showCenter(null,"bin"), headerBar:(goBack,...actions)=>headerWithHome(()=>showCenter(),goBack,...actions,quit), review:reviewSubset, returnToGrid:backFromSwipe,
+    });
   }
 
   function showAiOverview() {
@@ -592,9 +1051,8 @@
     const any = sd.length || sa.length || groups.length || lq.length;
     const q = h("input", { class: "sf-input", type: "text", placeholder: "Ej.: personas, de noche, mi carro rojo, playa…" });
     const go = () => q.value.trim() && showTextSearch(q.value.trim());
-    q.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
     page(
-      h("h2", {}, "🤖 Lo que vio la IA"),
+      h("h2", {}, "Sugerencias de la IA"),
       h("p", {}, `De ${und.length} fotos por revisar` + (S.prior > 0 ? ` (${S.prior} ya las habías decidido en otras búsquedas)` : "") + ":"),
       h("ul", { class: "sf-list" }, Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => h("li", {}, `${k}: ${v}`))),
       AI.mDel ? h("p", { class: "sf-muted" }, `Ya aprendió de ${AI.n} decisiones tuyas` + (AI.acc != null ? ` (acierta ~${Math.round(AI.acc * 100)} % en una prueba).` : ".")) : null,
@@ -611,9 +1069,10 @@
           items: lq, init: "del", why: "quality", title: "Borrosas o muy oscuras",
           tag: (it) => { const r = AI.res.get(it.id); return [isBlurry(r) ? "Borrosa" : "", isDark(r) ? "Oscura" : ""].filter(Boolean).join(" · "); },
         }), "sf-ai") : null,
-        btn("⚖️ Por peso", showBySize),
+        btn("Por peso", showBySize),
+        account && aiAvailable() ? btn("Buscar con DigUp", showDigUp, "sf-ai") : null,
         btn("Ir al swipe una por una", showSwipe, any ? "" : "sf-primary")),
-      h("h3", {}, "🔎 Buscar con palabras dentro de estos resultados"),
+      h("h3", {}, "Buscar con palabras dentro de estos resultados"),
       h("div", { class: "sf-row" }, q, btn("Buscar", go)),
       h("p", { class: "sf-muted" }, "La IA entiende mejor el inglés (people, night, red car…), pero también prueba en español."));
   }
@@ -693,6 +1152,7 @@
     }
     const setAll = (v) => { for (const [cell, id] of cells) { state.set(id, v); paint(cell, id); } upd(); };
     confirmBtn.onclick = async () => {
+      if(!await allowDiscard(discardIds(state)))return;
       for (const [id, v] of state) if (v) { setDec(id, v, why); S.history.push(id); }
       await afterGrid();
     };
@@ -719,8 +1179,7 @@
       const d = [...choice.values()].filter((v) => v === "del").length;
       confirmBtn.textContent = `Confirmar: 🗑 ${d} eliminar · ✓ ${choice.size - d} conservar`;
     };
-    const rows = groups.map((g, gi) => h("div", { class: "sf-dup" },
-      h("div", { class: "sf-muted" }, `Grupo ${gi + 1} · ${g.length} fotos`),
+    const rows = groups.map(g => h("div", { class: "sf-dup" },
       h("div", { class: "sf-dup-row" }, g.map((it, i) => {
         const r = AI.res.get(it.id);
         const cell = h("div", { class: "sf-cell", title: "Clic para cambiar" },
@@ -737,11 +1196,11 @@
         return cell;
       }))));
     confirmBtn.onclick = async () => {
+      if(!await allowDiscard(discardIds(choice)))return;
       for (const [id, v] of choice) { setDec(id, v, "dup"); S.history.push(id); }
       await afterGrid();
     };
     page(h("h2", {}, `Fotos repetidas: ${groups.length} grupos` + (all.length > groups.length ? ` (primeros ${groups.length} de ${all.length})` : "")),
-      h("p", { class: "sf-muted" }, "En cada grupo quedó en VERDE la foto más nítida (se conserva); las demás, en rojo, se marcan para eliminar. Toca cualquiera para cambiarla. Nada se borra todavía."),
       h("div", { class: "sf-row" }, confirmBtn, btn("Volver", showAiOverview)),
       rows);
     upd();
@@ -756,41 +1215,54 @@
     if (b >= 1e6) return (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + " MB";
     return Math.max(1, Math.round(b / 1e3)) + " KB";
   }
-  // Pide a Google solo el tamaño del archivo original (sin descargarlo).
-  async function fetchSize(it) {
-    const url = sizedUrl(it.thumb, it.video ? "dv" : "d");
-    try {
-      const r = await fetch(url, { method: "HEAD", credentials: "include" });
-      const len = +r.headers.get("content-length");
-      if (r.ok && len > 1) return len;
-    } catch {}
-    try {
-      const ctl = new AbortController();
-      const r = await fetch(url, { credentials: "include", headers: { Range: "bytes=0-0" }, signal: ctl.signal });
-      const m = (r.headers.get("content-range") || "").match(/\/(\d+)/);
-      const len = m ? +m[1] : r.status === 200 ? +r.headers.get("content-length") : 0;
-      ctl.abort();
-      if (len > 1) return len;
-    } catch {}
+  // Pide a Google los encabezados del archivo y cancela la lectura del contenido.
+  async function fetchSize(it, signal, alternate=false, stats=null) {
+    const source=typeof SwipeLibrary==="undefined"?it.thumb:SwipeLibrary.mediaUrl(it.thumb);
+    const url=sizedUrl(source,it.video?"dv":"d");
+    if(!url){
+      if(stats)stats.reason="Origen de miniatura no compatible";
+      return null;
+    }
+    const urls=alternate?[sizedUrl(source,it.video?"m18":"s0")]:[url];
+    for(const address of urls)for(const method of ["HEAD","GET"]){
+      if(signal?.aborted)return null;
+      const ctl=new AbortController();
+      try{
+        const r=await fetch(address,{credentials:"include",method,
+          signal:AbortSignal.any([ctl.signal,AbortSignal.timeout(9000),...(signal?[signal]:[])])});
+        const type=r.headers.get("content-type")||"";
+        const len=Number(r.headers.get("content-length"));
+        if(r.status!==200||len<=1||!Number.isSafeInteger(len)){
+          if(stats)stats.reason=r.status===200?"Sin longitud de archivo":"Respuesta "+r.status+" de Google";
+          continue;
+        }
+        if(stats)stats.reason="Tipo de archivo no compatible";
+        if(it.video && !type.startsWith("video/")&&!(address===url&&type.startsWith("application/octet-stream")))continue;
+        if(!it.video && !/^(image\/|application\/octet-stream)/.test(type))continue;
+        return len;
+      }catch(e){if(stats)stats.reason=e.name==="TimeoutError"?"Google tardó demasiado":"Consulta bloqueada por Google";}finally{ctl.abort();}
+    }
     return null;
   }
   async function showBySize() {
     if (!S) return;
     openOverlay();
     mode = "size";
+    const view = root;
     const todo = S.items.filter((it) => G.size[it.id] == null);
     const status = h("p", {}, todo.length ? `Midiendo el peso… 0 de ${todo.length}` : "");
     const bar = h("div", { class: "sf-bar-fill" });
     let stop = false;
-    panel(h("h2", {}, "⚖️ Midiendo el peso de cada foto"), status, h("div", { class: "sf-bar" }, bar),
-      h("p", { class: "sf-muted" }, "Solo se le pregunta a Google el tamaño del archivo original; no se descarga nada. Se guarda para la próxima vez."),
+    panel(h("h2", {}, "Midiendo el peso de cada foto"), status, h("div", { class: "sf-bar" }, bar),
+      h("p", { class: "sf-muted" }, "Se consultan los encabezados de los archivos y se interrumpe la descarga al recibirlos. Se guarda para la próxima vez."),
       btn("Detener y ver las que llevo", () => (stop = true)));
     let done = 0, fails = 0;
     const queue = [...todo];
     const worker = async () => {
-      while (queue.length && !stop) {
+      while (queue.length && !stop && view === root) {
         const it = queue.shift();
         const b = await fetchSize(it);
+        if (view !== root) return;
         if (b) G.size[it.id] = b; else fails++;
         done++;
         status.textContent = `Midiendo el peso… ${done} de ${todo.length}`;
@@ -798,7 +1270,8 @@
       }
     };
     await Promise.all(Array.from({ length: 6 }, worker));
-    saveGlobal(true);
+    if (view !== root) return;
+    saveGlobal();
     const sized = S.items.filter((it) => G.size[it.id]);
     if (!sized.length) {
       root.replaceChildren();
@@ -829,11 +1302,100 @@
   // Fase 2: swipe
   // =====================================================================
   let sw = null;
-  const nextUndecided = () => S.items.findIndex((it) => !dec(it.id));
+  const archiveHelp="Archivar oculta la foto de la vista principal. Sigue en búsquedas y álbumes y ocupa espacio.";
+  // A search deck never replaces the Google Photos page session or its selection history.
+  let subset = null;
+  const deck = () => subset || S;
+  function reviewSubset(rows,label,refresh,more=null){
+    if(!current()||subset||!rows.length)return;
+    const screen=root.querySelector(".sf-summary");
+    const items=rows.filter(i=>i.preview||i.thumb).map(i=>({...i,thumb:i.preview || i.thumb}));
+    if(!items.length)return;
+    const groups=new Map();
+    for(const g of SwipeLibrary.duplicates(items))for(const i of g)groups.set(i.id,g);
+    subset={items,label,history:[],groups,prior:0,screen,refresh,more,mode,scroll:screen.scrollTop};
+    showSwipe();
+  }
+  function deckScreen(){
+    if(!subset)return openOverlay();
+    root.querySelectorAll("video").forEach(v=>v.pause());
+    root.classList.remove("sf-zoomed","sf-swipe");
+    root.replaceChildren();
+    root.focus();
+  }
+  function backFromSwipe(){
+    if(!subset)return start();
+    if(!current())return closeOverlay();
+    const prev=subset;
+    deckScreen();
+    mode=prev.mode;
+    subset=sw=null;
+    root.append(prev.screen);
+    prev.refresh();
+    prev.screen.scrollTop=prev.scroll;
+  }
+  const nextUndecided = () => deck().items.findIndex((it) => !dec(it.id));
+
+  let closeShare=null;
+  async function shareCurrent(){
+    if(mode!=="swipe"||sw.busy||closeShare||!current())return;
+    const active=sw,it=deck().items[nextUndecided()];
+    if(!it||active.item!==it)return;
+    const ctrl=new AbortController(),wasPlaying=!active.video.paused;
+    active.video.pause();
+    const valid=()=>!ctrl.signal.aborted && active===sw && current() && deck().items[nextUndecided()]===it;
+    const status=h("p",{role:"status",class:"sf-muted"},"Preparando una copia…");
+    const options=h("div",{class:"sf-share-options"});
+    const dialog=h("dialog",{class:"sf-share-sheet","aria-label":"Compartir archivo"},
+      h("div",{class:"sf-share-title"},h("h2",{},it.video?"Compartir video":"Compartir foto"),
+        iconBtn("x","Volver al swipe",()=>dismiss(),"sf-quiet")),
+      h("div",{class:"sf-share-file"},h("img",{src:sizedUrl(it.thumb,"w240-h240"),alt:""}),
+        h("div",{},h("strong",{},it.date||"Google Fotos"),status)),
+      options,h("p",{class:"sf-muted"},"Para WhatsApp, elige la app en el menú del sistema o arrastra la descarga al chat. Tú eliges el destinatario y confirmas el envío."));
+    const dismiss=(resume=true)=>{
+      ctrl.abort();closeShare=null;
+      dialog.close();dialog.remove();
+      if(resume&&wasPlaying&&sw===active&&current())active.video.play().catch(()=>{});
+    };
+    closeShare=dismiss;
+    dialog.addEventListener("cancel",e=>{e.preventDefault();dismiss();});
+    root.append(dialog);dialog.showModal();
+    try{
+      const {file,png}=await SwipeMedia.prepareShare(it,sizedUrl,ctrl.signal);
+      if(!valid())return ctrl.signal.aborted?undefined:dismiss(false);
+      const payload={files:[file]};
+      let native=false;
+      try{native=!!navigator.share&&navigator.canShare?.(payload);}catch{}
+      const label=file.name+" · "+fmtSize(file.size);
+      status.textContent=label;
+      const action=(name,title,task)=>iconBtn(name,title,async()=>{
+        if(!valid())return ctrl.signal.aborted?undefined:dismiss(false);
+        try{await task();}
+        catch(e){status.textContent=e.name==="AbortError"?label:"No se pudo completar. Prueba otra opción.";}
+      },options.childElementCount?"":"sf-primary");
+      if(native)options.append(action("share","Compartir con…",()=>navigator.share(payload)));
+      if(png&&navigator.clipboard?.write&&typeof ClipboardItem!=="undefined")
+        options.append(action("dup","Copiar foto",async()=>{
+          await navigator.clipboard.write([new ClipboardItem({"image/png":png()})]);
+          status.textContent="Foto copiada. Pégala en el chat con ⌘V.";
+        }));
+      options.append(action("download","Descargar "+(it.video?"MP4":"JPG"),()=>{
+        const url=URL.createObjectURL(file);
+        const link=h("a",{href:url,download:file.name});
+        dialog.append(link);link.click();link.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),30000);
+      }));
+    }catch(e){
+      if(!valid())return;
+      status.textContent="No se pudo preparar la copia (máx. 64 MB). Abre el original y descárgalo desde Google Fotos.";
+      options.append(h("a",{class:"sf-btn sf-primary",href:accountPath()+"/photo/"+encodeURIComponent(it.id),target:"_blank",rel:"noopener noreferrer"},"Abrir original"));
+    }
+  }
 
   function showSwipe() {
-    openOverlay();
+    deckScreen();
     mode = "swipe";
+    root.classList.add("sf-swipe");
     const img = h("img", { class: "sf-img", draggable: "false", alt: "" });
     const video = h("video", { class: "sf-img", muted: true, loop: true, playsinline: true, autoplay: true });
     video.muted = true;
@@ -844,19 +1406,37 @@
       bar: h("div", { class: "sf-bar-fill" }), hint: h("div", { class: "sf-hint" }),
       sugBtn: h("button", { class: "sf-btn sf-ai", onclick: () => showChoiceGrid({ items: sugDel(), init: "del", title: "La IA sugiere eliminar" }) }),
     };
+    const action=(glyph,label,run,cls,key)=>{
+      const b=iconBtn(glyph,label,run,"sf-tool "+cls);
+      if(key)b.append(h("kbd",{"aria-hidden":"true"},key));
+      return b;
+    };
+    sw.undo=action("undo","Deshacer",undo,"sf-tool-undo","Z");
+    const arch=action("archive","Archivar",()=>decide("arch"),"sf-tool-archive","↓");
+    arch.title=archiveHelp;
     root.append(
+      h("div",{class:"sf-swipe-nav"},btn(subset?"← Volver a resultados":"← Volver",backFromSwipe,"sf-ai"),
+        h("strong",{},deck().label),h("div",{class:"sf-actions"},sw.sugBtn,
+          !subset && AI.res.size && AI.prompts ? btn("Ver sugerencias", showAiOverview, "sf-ai") : null,
+          iconBtn("review","Ver resumen",showSummary),iconBtn("x","Cerrar",closeOverlay,"sf-quiet"))),
       h("div", { class: "sf-top" }, sw.counter, h("div", { class: "sf-bar" }, sw.bar), sw.meta),
       stage, sw.hint,
-      h("div", { class: "sf-controls" },
-        btn("← Eliminar", () => decide("del"), "sf-del"),
-        btn("↓ Archivar", () => decide("arch"), "sf-arch"),
-        btn("↶ Deshacer (Z)", undo),
-        btn("↑ Conservar", () => decide("keep"), "sf-keep"),
-        sw.sugBtn,
-        AI.res.size && AI.prompts ? btn("🤖 IA", showAiOverview, "sf-ai") : null,
-        btn("Terminar / resumen", showSummary),
-        btn("Pausar (Esc)", closeOverlay)),
-      h("div", { class: "sf-keys" }, "Teclas: ← eliminar · ↑ o → conservar · ↓ archivar · Z deshacer · Espacio ampliar · M sonido del video · Enter resumen"));
+      h("div", { class: "sf-controls",role:"group","aria-label":"Acciones de revisión" },
+        action("bin","Papelera local",()=>decide("del"),"sf-tool-del","←"),
+        sw.undo,arch,
+        account && hasChromeStorage ? action("shield","Proteger",async()=>{
+          const it=deck().items[nextUndecided()];
+          if(!it || sw.busy) return;
+          const active=sw;
+          active.busy=true;
+          try { await toggleLock(it.id,it); } finally { active.busy=false; }
+          if(mode==="swipe"&&sw===active)renderCurrent();
+        },"sf-tool-protect") : null,
+        typeof SwipeMedia!=="undefined" ? action("share","Compartir",shareCurrent,"sf-tool-share") : null,
+        action("check","Conservar",()=>decide("keep"),"sf-tool-keep","→")),
+      h("div",{class:"sf-keys"},"Desliza para decidir · Confirma en Google Fotos",
+        h("details",{},h("summary",{},"Atajos y ayuda"),h("div",{},archiveHelp,h("br"),
+          "Espacio para ampliar · M para sonido · Z para deshacer · Esc para volver"))));
     enableDrag(stage);
     renderCurrent();
   }
@@ -864,7 +1444,9 @@
   function renderCurrent() {
     const i = nextUndecided();
     if (i < 0) return showSummary();
-    const it = S.items[i];
+    const it = deck().items[i];
+    sw.item=it;
+    sw.undo.disabled=!deck().history.length;
     const { img, video } = sw;
     img.style.transform = video.style.transform = "";
     img.style.opacity = video.style.opacity = "1";
@@ -881,70 +1463,104 @@
       img.style.display = "";
       img.src = sizedUrl(it.thumb, size);
     }
-    const total = S.items.length, done = total - undecided().length;
-    sw.counter.textContent = `${done + 1} / ${total}  ·  🗑 ${countIn("del")}  ·  📦 ${countIn("arch")}  ·  ✓ ${countIn("keep")}`;
-    sw.meta.textContent = [it.video ? "▶ Video" : "", it.date, G.size[it.id] ? fmtSize(G.size[it.id]) : "", S.prior > 0 ? `${S.prior} ya revisadas en otras búsquedas` : ""].filter(Boolean).join("  ·  ");
+    const total = deck().items.length, done = total - deck().items.filter(it=>!dec(it.id)).length;
+    sw.counter.textContent = `${done + 1} / ${total}  ·  ${countIn("del")} para eliminar  ·  ${countIn("arch")} para archivar  ·  ${countIn("keep")} para conservar`;
+    sw.meta.textContent = [it.video ? "▶ Video" : "", it.date, G.size[it.id] ? fmtSize(G.size[it.id]) : "", deck().prior > 0 ? `${deck().prior} ya revisadas en otras búsquedas` : ""].filter(Boolean).join("  ·  ");
     sw.bar.style.width = (100 * done) / total + "%";
-    sw.hint.textContent = aiHint(it);
-    const ns = AI.res.size && AI.prompts ? sugDel().length : 0;
-    sw.sugBtn.textContent = `🤖 Sugeridas (${ns})`;
+    sw.hint.textContent = subset ? "" : aiHint(it);
+    const ns = !subset && AI.res.size && AI.prompts ? sugDel().length : 0;
+    sw.sugBtn.textContent = `Sugeridas (${ns})`;
     sw.sugBtn.style.display = ns >= 3 ? "" : "none";
     // Precarga las siguientes 3
-    sw.preload = S.items.slice(i + 1, i + 4).map((n) => { const p = new Image(); p.src = sizedUrl(n.thumb, size); return p; });
+    sw.preload = deck().items.slice(i + 1, i + 4).map((n) => { const p = new Image(); p.src = sizedUrl(n.thumb, size); return p; });
   }
 
   async function decide(kind) {
+    if (mode !== "swipe" || closeShare || sw.busy || !sameAccount() || location.href !== sessionUrl) return;
     const i = nextUndecided();
     if (i < 0) return;
-    const id = S.items[i].id;
-    setDec(id, kind);
-    S.history.push(id);
-    if (AI.res.size && ++AI.sinceTrain >= 10) { retrain(); reorderQueue(); }
-    const t = { del: "translateX(-120%) rotate(-12deg)", keep: "translateY(-120%)", arch: "translateY(120%)" }[kind];
+    const current = sw;
+    current.busy = true;
+    const id = deck().items[i].id;
+    if(subset && kind==="del" && subset.groups.get(id)?.every(i=>i.id===id||dec(i.id)==="del")){
+      current.busy=false;
+      renderCurrent();
+      current.hint.textContent="Conserva una copia del grupo o deshaz la decisión anterior.";
+      return;
+    }
+    if(kind==="del"&&!await allowDiscard([id])){
+      current.busy=false;
+      if(sw===current&&mode==="swipe")renderCurrent();
+      return;
+    }
+    if(!await readyForSwipe(current)||sw!==current||current.item?.id!==id||dec(id)||mode!=="swipe"){
+      current.busy=false;return;
+    }
+    const saved=await persistSwipe(id,()=>{
+      setDec(id, kind);
+      if(subset) {
+        const it=subset.items[i];
+        G.info[id]={date:it.date||"",s:it.month?monthTitle(it.month):"Búsqueda",review:subset.label};
+      }
+    });
+    if(!saved||sw!==current||mode!=="swipe"){current.busy=false;return;}
+    deck().history.push(id);
+    if (!subset && AI.res.size && ++AI.sinceTrain >= 10) { retrain(); reorderQueue(); }
+    const t = { del: "translateX(-120%) rotate(-12deg)", keep: "translateX(120%) rotate(12deg)", arch: "translateY(120%)" }[kind];
     for (const el of [sw.img, sw.video]) { el.style.transform = t; el.style.opacity = "0"; }
-    saveGlobal(); saveState();
-    await sleep(140);
+    if(!subset)saveState()?.catch(()=>saveWarning("Decisión guardada. No se guardó la posición de esta búsqueda."));
+    await sleep(160);
+    if (mode !== "swipe" || current !== sw) return;
+    current.busy = false;
     renderCurrent();
   }
 
-  function undo() {
-    const id = S.history.pop();
-    if (!id) return;
-    clearDec(id);
-    saveGlobal(); saveState();
+  async function undo() {
+    if (sw?.busy || closeShare || !current()) return;
+    const active=sw, list=deck(), id=list.history.at(-1);
+    if(!id||locked.has(id)||!extensionAlive()){if(!extensionAlive())saveWarning();return;}
+    if(active)active.busy=true;
+    try{
+      if(!await readyForSwipe(active)||!await persistSwipe(id,()=>clearDec(id))||deck()!==list)return;
+      list.history.pop();
+      if(!subset)saveState()?.catch(()=>saveWarning());
+    }finally{if(active)active.busy=false;}
     // Mostrar de nuevo esa foto al frente de las pendientes.
-    const idx = S.items.findIndex((it) => it.id === id);
+    const idx = deck().items.findIndex((it) => it.id === id);
     const first = nextUndecided();
-    if (idx > first && first >= 0) { const [it] = S.items.splice(idx, 1); S.items.splice(first, 0, it); }
+    if (idx > first && first >= 0) { const [it] = deck().items.splice(idx, 1); deck().items.splice(first, 0, it); }
     if (mode === "swipe") renderCurrent(); else showSwipe();
   }
 
   function onSwipeKey(e) {
+    if (e.repeat) { e.preventDefault(); return; }
     const k = e.key;
+    if ((k==="Enter"||k===" ")&&e.target?.closest?.("button,summary"))return;
     if (k === "ArrowLeft") { e.preventDefault(); decide("del"); }
     else if (k === "ArrowUp" || k === "ArrowRight") { e.preventDefault(); decide("keep"); }
     else if (k === "ArrowDown") { e.preventDefault(); decide("arch"); }
     else if (k === "z" || k === "Z" || k === "Backspace") { e.preventDefault(); undo(); }
     else if (k === " ") { e.preventDefault(); sw.zoom = !sw.zoom; root.classList.toggle("sf-zoomed", sw.zoom); renderCurrent(); }
     else if (k === "m" || k === "M") { sw.video.muted = !sw.video.muted; }
-    else if (k === "Escape") closeOverlay();
+    else if (k === "Escape") backFromSwipe();
     else if (k === "Enter") showSummary();
   }
 
   function enableDrag(stage) {
     let sx = 0, sy = 0, dragging = false;
     const els = () => [sw.img, sw.video];
-    stage.addEventListener("pointerdown", (e) => { dragging = true; sx = e.clientX; sy = e.clientY; stage.setPointerCapture(e.pointerId); });
+    stage.addEventListener("pointercancel", () => { dragging=false; if(!sw.busy)for(const el of els())el.style.transform=""; });
+    stage.addEventListener("pointerdown", (e) => { if(!e.isPrimary||e.button!==0||sw.busy)return; dragging = true; sx = e.clientX; sy = e.clientY; stage.setPointerCapture(e.pointerId); });
     stage.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
+      if (!dragging || !e.isPrimary || sw.busy) return;
       const dx = e.clientX - sx, dy = e.clientY - sy;
       for (const el of els()) el.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 30}deg)`;
     });
     stage.addEventListener("pointerup", (e) => {
-      if (!dragging) return;
+      if (!dragging || !e.isPrimary || sw.busy) return;
       dragging = false;
       const dx = e.clientX - sx, dy = e.clientY - sy;
-      if (dx < -120 && Math.abs(dx) > Math.abs(dy)) decide("del");
+      if (Math.abs(dx) > Math.min(110,stage.clientWidth*.23) && Math.abs(dx) > Math.abs(dy)) decide(dx<0?"del":"keep");
       else if (dy < -120) decide("keep");
       else if (dy > 120) decide("arch");
       else for (const el of els()) el.style.transform = "";
@@ -954,15 +1570,565 @@
   // =====================================================================
   // Fase 3: resumen (rescatar antes de marcar)
   // =====================================================================
+  function previewBatch(rows,label,kind="del",options={}){
+    if(!current()||!account||!rows.length||mode==="batch"||!hasChromeStorage)return;
+    const origin=root.querySelector(".sf-summary"), prior=mode, view=root;
+    const valid=()=>view===root&&mode==="batch"&&current();
+    const scroll=origin.scrollTop;
+    origin.hidden=true;
+    mode="batch";
+    const screen=page();
+    screen.classList.add("sf-center","sf-batch");
+    let saved=false,busy=false,changed=false;
+    const back=()=>{
+      if(busy||root!==view)return;
+      stopSelection=null;
+      screen.remove();origin.hidden=false;mode=prior;
+      if(changed)return showCenter(null,"bin");
+      if(saved)options.refresh?.();
+      origin.scrollTop=scroll;
+    };
+    stopSelection=back;
+    const dates=new Map(rows.map(it=>[it,SwipeInsights.stamp(it.date)??SwipeSync.dates(it.date)]));
+    SwipeBatch.preview({h,btn,icon,screen,rows,label,kind,valid,back,history:options.history,autoAvailable:options.autoAvailable,groups:options.groups,dateOf:it=>dates.get(it),refreshTrash:()=>{stopSelection=null;return syncOptions(true);},
+      check:async created=>{
+        const result=await tell("batchStatus",{created});
+        if(result?.index)changed=true;
+        return result;
+      },
+      send:async(part,area,queue,automatic=false)=>{
+        busy=true;
+        try{
+          if(pendingWrite)await pendingWrite;
+          if(!valid())throw Error("Cambió la página o la cuenta.");
+          if(kind==="del"&&!await allowDiscard([...part.map(it=>it.id),...(queue||[]).flatMap(p=>p.ids)]))
+            throw Error("Lote cancelado. Revisa las personas importantes.");
+          if(!valid())throw Error("Cambió la página o la cuenta.");
+          if(!saved&&options.save){await options.save();saved=true;}
+          const ids=part.map(it=>it.id);
+          await verifyBatch(ids,kind,area,options.includeOld);
+          if(!valid())throw Error("Cambió la página o la cuenta.");
+          const criteria=automatic?JSON.stringify(await SwipeFilters.recall(scope)):undefined;
+          if(automatic&&(!options.autoAvailable||!valid()||JSON.stringify(JSON.parse(criteria).groups.slice().sort())!==JSON.stringify(options.rules.groups.slice().sort())))throw Error("Actualiza la papelera local.");
+          const result=await tell("batch",{ids,area,kind,automatic,criteria,includeOld:!!options.includeOld,...(queue?{queue}:{})});
+          if(result?.pending)throw Error("Hay fotos por verificar. Sincroniza antes de repetir el lote.");
+          if(result?.busy)throw Error("Ya hay un lote abierto. Termínalo y cierra su pestaña antes de iniciar otro.");
+          if(!result?.created)
+            throw Error("No se pudo abrir el lote. Vuelve al resumen e inténtalo de nuevo.");
+          return result.created;
+        }finally{busy=false;}
+      }
+    });
+    root.focus();
+  }
+
+  async function verifyBatch(ids,kind,area,includeOld,perTile=false,automatic=null){
+    const pre=SwipeLibrary.prefix(scope);
+    const keys=ids.flatMap(id=>[protectedKey(id),pre+id]);
+    const data=await chrome.storage.local.get([...keys,globalKey()]);
+    const state=data[globalKey()];
+    // Per-tile checks always re-read the actual lock. Group updates publish new
+    // locks atomically. Re-evaluate full rules at batch boundaries only.
+    const rules=perTile?null:await store.get(storageKey("exclusions"));
+    const protectedBy=rules&&await SwipeInsights.exclusions(scope,rules);
+    if(automatic){
+      const prefs=await SwipeFilters.recall(scope);
+      if(!prefs.documents&&!prefs.hideDocs||JSON.stringify(prefs)!==automatic.criteria)
+        throw Error("Cambiaron los filtros. Abre de nuevo la papelera.");
+      const selected=new Set(ids);
+      const groups=await SwipeGroups.list(scope);
+      for(const [,g] of await SwipeGroups.important(scope)){
+        if(!g?.ids?.length||g.ids.some(id=>selected.has(id)))throw Error("Revisa las personas importantes.");
+      }
+      for(const [key,mode] of prefs.groups){
+        const g=groups.find(([k])=>k===key)?.[1];
+        const members=new Set(g?.ids);
+        if(!members.size||ids.some(id=>members.has(id)!==(mode==="in")))throw Error("Cambió un grupo de tus filtros.");
+      }
+      for(const id of ids){
+        const it=data[pre+id];
+        if(!it||(!it.category&&!it.video)||SwipeFilters.isDocument(it)||prefs.hideDocs&&it.category==="screenshot")
+          throw Error("Hay documentos o elementos sin clasificar. Revisa el filtro.");
+      }
+    }
+    for(const id of ids){
+      const it=data[pre+id];
+      if(!it||it.refreshPreview||kind==="del"&&it.changedMedia||it.groupedTile&&it.tileLabelChecked||it.unavailable||it.location==="trash"||data[protectedKey(id)]||locked.has(id)||protectedBy?.matches({...it,id})||
+         state?.d?.[id]!==kind||(!includeOld&&state.m?.[id])||
+         (it.location==="archive"?"archive":"photos")!==area)
+        throw Error("Hay fotos protegidas, movidas o con decisiones nuevas. Actualiza el resumen antes de continuar.");
+    }
+  }
+
+  // Only a fresh tab with a single-use ticket can prepare an across-month batch.
+  let watchingQueue=false;
+  // A missing toast is not a receipt. A single-use ticket rechecks the actual
+  // trash grid, without selecting anything or inferring success from absence.
+  async function checkTrashGrid(ticket){
+    openOverlay();mode="mark";
+    const view=root,{ids,index,created}=ticket;
+    let stopped=false;
+    const status=h("p",{role:"status"});
+    stopSelection=()=>{stopped=true;};
+    panel(h("h2",{},"Verificando en la papelera"),status,btn("Detener",stopSelection));
+    const active=()=>root===view&&!stopped&&account&&scope===ticket.scope&&current()&&location.pathname===ticket.slot+"/trash";
+    try{
+      for(let i=0;i<60&&!stopped&&(!identity()||!visibleTiles().length);i++)await sleep(300);
+      await selectAccount();
+      if(!active())throw Error("Se interrumpió la verificación.");
+      const missing=new Set(ids),scroller=getScroller();
+      scrollTo(scroller,0);
+      for(let end=0,steps=0;active()&&missing.size&&end<9&&steps<600;steps++){
+        await sleep(steps===0?600:300);
+        const tiles=visibleTiles();
+        for(const tile of tiles)missing.delete(photoId(tile));
+        status.textContent=(ids.length-missing.size)+" de "+ids.length+" comprobadas";
+        if(!missing.size)break;
+        if(!tiles.length||!scroller.isConnected){end++;continue;}
+        const top=scroller.scrollTop;
+        scrollTo(scroller,top+scroller.clientHeight*.76);
+        end=scroller.scrollTop<=top+1?end+1:0;
+      }
+      if(!active()||missing.size)throw Error("Faltan "+missing.size+" por comprobar. Sincroniza antes de repetir.");
+      await SwipeSync.record(scope,ids.map(id=>({id})),"trash",{run:crypto.randomUUID(),trash:0});
+      if(!active())throw Error("Se interrumpió la verificación.");
+      const result=await tell("batchAdvance",{created,index,count:ids.length});
+      if(!result||!active())throw Error("Revisa el historial antes de continuar.");
+      if(result.navigate)return location.replace(result.navigate);
+      root.replaceChildren();panel(h("h2",{},"Cola terminada"),status,btn("Cerrar",()=>tell("closeBatch",{created})));
+    }catch(e){
+      await tell("batchState",{index,created,state:"failed"}).catch(()=>{});
+      if(root===view){root.replaceChildren();panel(h("h2",{},"En pausa"),h("p",{},e.message),btn("Cerrar pestaña",()=>tell("closeBatch",{created})));}
+    }
+  }
+  async function followQueue(ticket,done,route){
+    const {index,total,created,ids}=ticket;
+    const ctrl=new AbortController();
+    const text=h("span",{role:"status"},ids.length+" seleccionadas · Pulsa la papelera y confirma");
+    const cancel=btn("Detener",()=>ctrl.abort(),"sf-quiet");
+    const heading=h("strong",{},total>1?"Lote "+(index+1)+" de "+total:"Swipe Fotos");
+    const notice=h("div",{class:"sf-queue-notice"},heading,text,cancel);
+    const valid=()=>extensionAlive()&&current()&&ticket.scope===scope&&!root&&notice.isConnected;
+    const exit=()=>{watchingQueue=false;notice.remove();};
+    const closeTab=()=>tell("closeBatch",{created});
+    watchingQueue=true;
+    launcher.remove();
+    document.body.append(notice);
+    try{
+      const count=await SwipeBatch.watchMove({
+        count:ids.length,valid,visible:isVisible,signal:ctrl.signal,
+        preflight:ticket.automatic?()=>verifyBatch(ids,"del",ticket.area,false,false,ticket):null,
+        selection:()=>externalSelection(visibleTiles(),done)?Number.MAX_SAFE_INTEGER:selectionCount(),
+        progress:message=>{text.textContent=message;}
+      });
+      cancel.disabled=true;
+      if(!valid())throw Error("Cambió la sesión de Google Fotos.");
+      await verifyBatch(ids,"del",ticket.area,ticket.includeOld);
+      if(!valid())throw Error("Cambió la cuenta de Google Fotos.");
+      await SwipeSync.record(scope,ids.map(id=>({id})),"trash",{run:crypto.randomUUID(),trash:0});
+      if(!valid())throw Error("Actualiza el panel para ver los cambios.");
+      const result=await tell("batchAdvance",{created,index,count});
+      if(!result||!valid())throw Error("Se actualizó el índice. Revisa el panel antes de continuar.");
+      if(result.finished){
+        heading.textContent=total>1?"Cola terminada":"Lote terminado";
+        text.textContent=ticket.omitted?"Papelera actualizada · "+ticket.omitted+" en bloque o sin localizar":"Papelera actualizada";
+        cancel.replaceWith(btn("Cerrar",closeTab,"sf-primary"));
+        watchingQueue=false;
+        return;
+      }
+      exit();
+      if(result.navigate)return location.replace(result.navigate);
+      return runBatch(result.next,route);
+    }catch(e){
+      if(e.message==="Verificar por identificador"&&valid()&&!ctrl.signal.aborted&&!selectionCount()){
+        const path=await tell("checkTrash",{created,index}).catch(()=>null);
+        if(path&&valid()&&!ctrl.signal.aborted)return location.replace(path);
+      }
+      notice.classList.add("sf-paused");
+      heading.textContent="En pausa";
+      text.textContent=e.message||"No se pudo confirmar el lote.";
+      cancel.replaceWith(btn("Cerrar pestaña",closeTab,"sf-quiet"));
+      watchingQueue=false;
+      await tell("batchState",{index,created,state:"failed"}).catch(()=>{});
+    }
+  }
+  function batchMeter(ticket,stop){
+    let total=ticket.ids.length;const remove=ticket.kind==="del";
+    const caption=h("span",{},"localizadas"),number=h("b",{},"0");
+    const ring=h("div",{class:"sf-meter-ring",role:"progressbar","aria-valuemin":"0","aria-valuemax":total},
+      h("div",{class:"sf-meter-face"},h("div",{},number,h("span",{}," / "+total)),caption));
+    const title=h("h2",{},"Preparando el lote");
+    const status=h("p",{class:"sf-muted"},"Comprobando tu cuenta…");
+    const phase=h("span",{class:"sf-meter-phase"},"Paso 1 de 2");
+    const button=btn(["Detener",h("kbd",{},"Esc")],stop,"sf-meter-stop");
+    button.setAttribute("aria-label","Detener (Esc)");
+    const card=panel(
+      h("div",{class:"sf-meter-header"},
+        h("strong",{},h("span",{},icon("all")),ticket.total>1?"Lote "+(ticket.index+1)+" de "+ticket.total:"Lote de "+total+(total===1?" foto":" fotos")),
+        h("span",{},icon(remove?"bin":"archive"),remove?"Para eliminar":"Para archivar")),
+      ring,phase,title,status,
+      h("div",{class:"sf-meter-foot"},h("span",{},"Mantén esta pestaña visible.",h("br"),ticket.automatic?"Traslado automático activado.":"Tú confirmas en Google Fotos."),button));
+    card.classList.add("sf-meter");
+    function show(value,selecting){
+      const label=selecting?"seleccionadas":"localizadas";
+      const percent=value/total*100;
+      ring.style.setProperty("--sf-complete",percent+"%");
+      ring.setAttribute("aria-label","Fotos "+label);
+      ring.setAttribute("aria-valuenow",String(value));
+      ring.setAttribute("aria-valuetext",value+" de "+total+" "+label);
+      number.textContent=String(value);
+      caption.textContent=label;
+    }
+    show(0,false);
+    return {
+      narrow(n){
+        total=n;
+        ring.setAttribute("aria-valuemax",String(n));
+        number.nextSibling.textContent=" / "+n;
+      },
+      message(text){status.textContent=text;},
+      locate(value,seen,pass,detail=""){
+        show(value,false);
+        title.textContent=detail||(value===total?"Verificando el recorrido":"Buscando tus fotos");
+        status.textContent=seen.toLocaleString("es-CO")+" fotos revisadas"+(pass?" · Segunda pasada":"");
+      },
+      select(value){
+        show(value,true);
+        card.classList.add("sf-meter-select");
+        phase.textContent="Paso 2 de 2";
+        title.textContent=value===total?"Verificando la selección":"Seleccionando fotos";
+        status.textContent=ticket.omitted?ticket.omitted+" pendientes · Solo se mueven fotos y vídeos individuales":"En Google Fotos";
+      }
+    };
+  }
+
+  async function runBatch(ticket,previous=null){
+    const {area,kind,includeOld}=ticket;
+    const ids=ticket.ids.slice();
+    openOverlay();mode="mark";
+    const view=root, path=ticket.slot+(area==="archive"?"/archive":"/");
+    let cancelled=false;
+    const stop=()=>{cancelled=true;meter.message("Deteniendo…");};
+    stopSelection=stop;
+    const meter=batchMeter(ticket,stop);
+    const active=()=>root===view&&!cancelled;
+    const done=new Set(), positions=new Map(),unsafe=new Set();
+    let failedId=null;
+    let nextRoute=null;
+    const guard=()=>{
+      if(!active())throw Error("Proceso detenido.");
+      if(!account||!current()||scope!==ticket.scope||location.pathname.replace(/\/$/,"")!==path.replace(/\/$/,""))
+        throw Error("La página o la cuenta no coincide con el lote.");
+    };
+    let error="";
+    try{
+      for(let i=0;i<80&&active()&&(!identity()||!visibleTiles().length);i++)await sleep(300);
+      if(!active())throw Error("Proceso detenido.");
+      await selectAccount();guard();
+      if(!visibleTiles().length)throw Error("Google Fotos no cargó la cuadrícula.");
+      await loadProtected();guard();
+      await verifyBatch(ids,kind,area,includeOld,false,ticket.automatic?ticket:null);
+      const targets=new Set(ids);
+      const scroller=getScroller();
+      const route=ticket.total>1||ticket.automatic?SwipeBatch.gridRoute(ticket,previous,scroller):null;
+      const hintKey=ticket.automatic?SwipeInsights.key(scope,"route2:"+ticket.slot+":"+area):null;
+      // Positions from a different session must never authorize a click. Only
+      // reuse upon a new explicit queue request, with an empty selection.
+      if(!previous&&ticket.automatic&&selectionCount()===0){
+        const data=(await chrome.storage.local.get(hintKey))[hintKey];
+        const recovered=SwipeBatch.restoreHints(data,ids,scroller);
+        if(recovered.size>=ids.length*.85)for(const [id,y] of recovered)route.hints.set(id,y);
+      }
+      // Preflight without changing any checkbox. Keep positions only as hints, never as identity.
+      let bottom=0, pass=0, stalls=0, lastGood=0, stalledAt=-1;
+      const height=scroller.clientHeight;
+      const pageTop=()=>scroller===document.scrollingElement?0:scroller.getBoundingClientRect().top;
+      const seen=new Set();
+      const inspect=async tiles=>{
+        const waiting=a=>{
+          const id=photoId(a);
+          return targets.has(id)&&!unsafe.has(id)&&!positions.has(id)&&pendingLabel(a);
+        };
+        for(let retry=0;retry<35&&tiles.some(waiting);retry++){
+          await sleep(100);guard();
+          tiles=visibleTiles();
+        }
+        if(selectionCount()>0||externalSelection(tiles,done))throw Error("Ya hay fotos seleccionadas.");
+        let last=0;
+        const top=pageTop();
+        for(const a of tiles){
+          const id=photoId(a),r=a.getBoundingClientRect();
+          if(!id)continue;
+          seen.add(id);
+          last=Math.max(last,r.bottom-top);
+          const center=scroller.scrollTop+r.top-top+r.height/2;
+          if(targets.has(id)&&pendingLabel(a))continue;
+          if(targets.has(id)&&(!singleAsset(a)||unsafe.has(id))){
+            unsafe.add(id);positions.delete(id);
+          }else if(targets.has(id)&&checkboxFor(a)?.getAttribute("aria-checked")==="false"){
+            positions.set(id,center);
+          }else if(route?.has(id)){
+            // No interaction with later batches. Recheck ID and checkbox on their turn.
+            route.note(id,center);
+          }
+        }
+        return last;
+      };
+      const narrow=async()=>{
+        if(unsafe.size){
+          const pre=SwipeLibrary.prefix(scope);
+          const old=await chrome.storage.local.get([...unsafe].map(id=>pre+id));
+          guard();
+          await chrome.storage.local.set(Object.fromEntries(Object.entries(old).map(([key,it])=>[key,{...it,groupedTile:true,tileLabelChecked:true}])));
+          guard();
+        }
+        if(!ticket.automatic||!positions.size||positions.size+unsafe.size<ids.length*.95)
+          throw Error("Hay bloques o casillas sin identificar. Se dejaron pendientes para revisión.");
+        const keep=ids.filter(id=>positions.has(id));
+        ids.splice(0,ids.length,...keep);
+        ticket.omitted=(ticket.omitted||0)+ticket.ids.length-ids.length;
+        meter.narrow(ids.length);
+      };
+      // Submit the final subset once, before the move dialog. No click that
+      // has already been attempted can ever be skipped in this step.
+      const registerSubset=async()=>{
+        const missing=ticket.ids.filter(id=>!positions.has(id));
+        if(!missing.length)return;
+        if(!ticket.automatic||!positions.size||positions.size+unsafe.size<ticket.ids.length*.95||
+           done.size!==positions.size||[...done].some(id=>!positions.has(id)))
+          throw Error("No se pudo validar el subconjunto seleccionado.");
+        const result=await tell("omitUnlocated",{created:ticket.created,index:ticket.index,ids:missing});
+        guard();
+        if(!result?.ids||result.ids.length!==positions.size||!result.ids.every(id=>positions.has(id))||
+           new Set(result.ids).size!==positions.size)throw Error("No se pudo validar el subconjunto.");
+        ids.splice(0,ids.length,...result.ids);
+        ticket.ids=ids;
+        ticket.omitted=result.omitted;
+        meter.narrow(ids.length);
+      };
+      const fast=!!route?.hints.size;
+      if(fast){
+        // Visit nearby targets together. A hit updates the offset for the next
+        // jump. Limit misses on a changed grid, then recover with a normal scan.
+        const planned=[...route.hints].sort((a,b)=>b[1]-a[1]);
+        let drift=0,misses=0;
+        await inspect(visibleTiles());
+        for(const [id,y] of planned){
+          if(positions.has(id)||unsafe.has(id))continue;
+          const aim=y+drift-height/2;
+          const tried=new Set();
+          for(const shift of [0,-1,1]){
+            guard();
+            while(document.hidden){meter.message("En pausa · Vuelve a esta pestaña");await sleep(500);guard();}
+            if(!scroller.isConnected)throw Error("Google Fotos cambió la cuadrícula. Vuelve a preparar el lote.");
+            const top=Math.max(0,Math.min(scroller.scrollHeight-height,aim+shift*height));
+            if(tried.has(top))continue;
+            tried.add(top);
+            meter.locate(positions.size,seen.size,0,"Verificando ubicaciones");
+            scrollTo(scroller,top);
+            for(let retry=0;retry<5;retry++){
+              await sleep(retry===0?150:100);guard();
+              if(document.hidden)break;
+              const last=await inspect(visibleTiles());
+              if(positions.has(id)||unsafe.has(id)||last>0&&retry>=1)break;
+            }
+            if(positions.has(id)||unsafe.has(id))break;
+          }
+          if(positions.has(id)){
+            drift=positions.get(id)-y;
+            misses=0;
+          }else if(!unsafe.has(id)&&++misses>=3)break;
+        }
+        meter.locate(positions.size,seen.size,0,"Verificando ubicaciones");
+      }
+      if(fast&&unsafe.size&&positions.size+unsafe.size===ids.length)await narrow();
+      if(positions.size<ids.length){
+        scrollTo(scroller,0);await sleep(550);
+        while(true){
+          guard();
+          if(document.hidden){
+            meter.message("En pausa · Vuelve a esta pestaña");
+            await sleep(500);continue;
+          }
+          if(!scroller.isConnected)throw Error("Google Fotos cambió la cuadrícula. Vuelve a preparar el lote.");
+          let last=await inspect(visibleTiles());
+          // The virtual grid can be empty for several seconds. Repeated scroll events
+          // restart its loader, so wait first, then back up to the last loaded rows.
+          if(last<height*.98 && bottom===0){
+            for(let n=0;n<26 && last<height*.98;n++){
+              if(n===6)meter.message("Esperando a Google Fotos…");
+              await sleep(n<5?120:n<12?300:600);guard();
+              if(document.hidden)break;
+              last=await inspect(visibleTiles());
+              if(last>0&&n>=8)break;
+            }
+            if(document.hidden)continue;
+            if(!last&&scroller.scrollTop+height<scroller.scrollHeight-3){
+              stalledAt=Math.max(stalledAt,scroller.scrollTop);
+              if(++stalls>3)throw Error("Google Fotos sigue sin cargar. Se localizaron "+positions.size+" de "+ids.length+". Reintenta con la pestaña visible.");
+              meter.message("Reintentando · "+stalls+" de 3");
+              scrollTo(scroller,Math.max(0,lastGood-height*.25));
+              await sleep(800*stalls);guard();
+              await inspect(visibleTiles());
+              scrollTo(scroller,lastGood+height*.45);
+              await sleep(900);continue;
+            }
+          }
+          if(last>0&&scroller.scrollTop>lastGood){lastGood=scroller.scrollTop;if(lastGood>=stalledAt)stalls=0;}
+          meter.locate(positions.size,seen.size,pass,fast?"Buscando fotos pendientes":
+            positions.size===ids.length&&route?.missing?"Ubicando los próximos lotes":"");
+          // The first pass also checks for pre-existing offscreen selections.
+          // Only a subsequent, confirmed batch may finish recovery early.
+          if(fast&&positions.size===ids.length)break;
+          const end=scroller.scrollTop+height>=scroller.scrollHeight-3;
+          if(bottom>=3&&end){
+            if(positions.size===ids.length)break;
+            if(unsafe.size&&!ticket.automatic||ticket.automatic&&positions.size+unsafe.size>=ids.length*.95){
+              await narrow();
+              break;
+            }
+            if(pass)throw Error("Solo se localizaron "+positions.size+" de "+ids.length+". Actualiza el índice y revisa el lote.");
+            pass++;bottom=0;lastGood=stalls=0;stalledAt=-1;scrollTo(scroller,0);await sleep(800);continue;
+          }
+          const old=scroller.scrollTop;
+          const step=pass?height*.72:Math.max(height*.55,Math.min(height*1.55,last-height*.28));
+          scrollTo(scroller,old+step);
+          await sleep(pass?480:195);
+          if(scroller.scrollTop<=old+2){
+            if(++bottom>=5)throw Error("No se pudo recorrer toda la cuadrícula.");
+            await sleep(550);
+          }else bottom=0;
+        }
+      }
+      guard();
+      await verifyBatch(ids,kind,area,includeOld,false,ticket.automatic?ticket:null);
+      if(ticket.automatic){
+        const snapshot={time:Date.now(),width:scroller.clientWidth,extent:scroller.scrollHeight,
+          entries:[...positions,...(route.next(positions)?.points||[])].filter(([,y])=>Number.isFinite(y)).slice(0,4000)};
+        await chrome.storage.local.set({[hintKey]:snapshot}).catch(()=>{});
+      }
+      meter.select(0);
+      const ordered=[...ids].sort((a,b)=>positions.get(b)-positions.get(a));
+      for(const id of ordered){
+        guard();
+        while(document.hidden){meter.message("En pausa · Vuelve a esta pestaña");await sleep(500);guard();}
+        const find=()=>visibleTiles().find(a=>photoId(a)===id);
+        let a=find();
+        if(!a){
+          for(const shift of [0,-1,1,-2,2,-3,3]){
+            scrollTo(scroller,Math.max(0,positions.get(id)-height/2+shift*height));
+            for(let retry=0;retry<(shift?10:42);retry++){
+              await sleep(retry===0?135:110);guard();a=find();if(a)break;
+            }
+            if(a)break;
+          }
+        }
+        for(let retry=0;retry<45&&pendingLabel(a);retry++){
+          await sleep(100);guard();a=find();
+        }
+        if(!a||pendingLabel(a)){
+          failedId=id;
+          if(!ticket.automatic||document.hidden||positions.size-1+unsafe.size<ticket.ids.length*.95||
+             (done.size?selectionCount()!==done.size:selectionCount()>0)||externalSelection(visibleTiles(),done))
+            throw Error("No se pudo comprobar la casilla de una foto.");
+          positions.delete(id);failedId=null;
+          ticket.omitted=(ticket.omitted||0)+1;
+          meter.narrow(positions.size);meter.select(done.size);
+          continue;
+        }
+        await verifyBatch([id],kind,area,includeOld,true);
+        guard();
+        a=find();
+        const box=a&&checkboxFor(a);
+        const count=selectionCount();
+        if(externalSelection(visibleTiles(),done)||(count!==null&&count!==done.size)||
+            document.hidden||!a?.isConnected||!singleAsset(a)||!box?.isConnected||photoId(a)!==id||checkboxFor(a)!==box||box.getAttribute("aria-checked")!=="false")
+          throw Error("La selección cambió o no se pudo verificar una casilla.");
+        // Photos may recycle the clicked tile while loading its neighbours.
+        // Reacquire the same ID near its last measured position. Never click twice.
+        const rect=a.getBoundingClientRect();
+        const anchor=scroller.scrollTop+rect.top-pageTop()+rect.height/2;
+        failedId=id;
+        box.click();
+        let checked=false;
+        const offsets=[0,-1,1,-2,2,-3,3];
+        for(let i=0;i<78;i++){
+          await sleep(i?120:45);guard();
+          const check=find();
+          if(i===7)meter.message("Verificando una casilla en Google Fotos…");
+          if(!check&&i>=8&&(i-8)%10===0&&!document.hidden){
+            scrollTo(scroller,Math.max(0,anchor-height/2+height*offsets[(i-8)/10]));
+          }
+          if(check&&singleAsset(check)&&checkboxFor(check)?.getAttribute("aria-checked")==="true"){
+            const now=selectionCount();
+            if((!fast&&now===null)||now===done.size+1){checked=true;break;}
+          }
+        }
+        if(!checked)throw Error("Google Fotos no confirmó una casilla.");
+        done.add(id);failedId=null;meter.select(done.size);
+      }
+      await sleep(300);guard();
+      await registerSubset();
+      nextRoute=route?.next(positions);
+      await verifyBatch(ids,kind,area,includeOld,false,ticket.automatic?ticket:null);
+      guard();
+      if(done.size!==ids.length||selectionCount()!==ids.length||externalSelection(visibleTiles(),done))
+        throw Error("No se pudo confirmar el total en Google Fotos.");
+    }catch(e){error=e.message||"No se pudo preparar el lote.";}
+    finally{if(stopSelection===stop)stopSelection=null;}
+    if(root!==view)return;
+    const registered=await tell("batchState",{created:ticket.created,index:ticket.index,failedId:cancelled?null:failedId,state:error?"failed":"ready"}).catch(()=>false);
+    if(!error&&ticket.total&&!registered)error="La cola ya no está activa.";
+    if(root!==view)return;
+    root.replaceChildren();
+    if(error){
+      panel(h("h2",{},"Lote detenido"),h("p",{class:"sf-warn"},error),
+        h("p",{}, "No uses la papelera. Cierra esta pestaña para descartar cualquier selección parcial. Las decisiones siguen en la pestaña de origen."),
+        btn("Cerrar esta pestaña",()=>tell("closeBatch",{created:ticket.created}),"sf-primary"),
+        h("p",{class:"sf-muted"},"En la vista anterior podrás reintentar el mismo lote."));
+      return;
+    }
+    if(ticket.total&&kind==="del"&&registered){
+      closeOverlay();
+      return followQueue(ticket,done,nextRoute);
+    }
+    panel(h("h2",{},"Listo · "+done.size+" de "+ids.length+" seleccionadas"),
+      h("p",{},"Revisa que Google Fotos muestre "+ids.length+" seleccionadas. "+
+        (kind==="del"?"Para terminar, pulsa la papelera de Google y confirma.":"Para terminar, elige Archivar en Google Fotos.")),
+      h("p",{class:"sf-muted"},"Comprueba también el total después de confirmar. Si Google mueve más fotos de las previstas, pulsa Deshacer de inmediato."),
+      btn("Revisar en Google Fotos",closeOverlay,"sf-primary"),
+      btn("Cancelar y cerrar esta pestaña",()=>tell("closeBatch",{created:ticket.created})));
+  }
+
+
   function showSummary() {
-    openOverlay();
+    deckScreen();
     mode = "summary";
-    const pending = undecided().length;
+    const pending = deck().items.filter(i=>!dec(i.id)).length;
     const section = (kind, title, markLabel) => {
-      const fresh = S.items.filter((it) => dec(it.id) === kind && !G.m[it.id]);
-      const old = S.items.filter((it) => dec(it.id) === kind && G.m[it.id]);
+      const fresh = deck().items.filter((it) => dec(it.id) === kind && !G.m[it.id]);
+      const old = deck().items.filter((it) => dec(it.id) === kind && G.m[it.id]);
       const head = h("h3", {});
-      const markBtn = h("button", { class: "sf-btn " + (kind === "del" ? "sf-primary" : "sf-arch") });
+      const local = kind==="del" && account && hasChromeStorage;
+      const markBtn = h("button", { class: "sf-btn " + (local ? "sf-quiet" : kind === "del" ? "sf-primary" : "sf-arch") });
+      const sendLabel=h("span",{});
+      const sendLocal=local?btn([icon("bin"),sendLabel],finishLocal,"sf-primary sf-send-local"):null;
+      const summaryView=root, list=deck();
+      let checking=false;
+      // Decisions were stored per swipe. Verify the saved set, never enqueue it twice.
+      async function finishLocal(){
+        if(checking||summaryView!==root||!current())return;
+        checking=true;upd();
+        try{
+          if(!await readyForSwipe(sw)||root!==summaryView||deck()!==list||!sendLocal.isConnected)return;
+          const n=fresh.filter(it=>dec(it.id)==="del").length;
+          if(!n)return;
+          if(!subset||subset.mode!=="digup")return showCenter(null,"bin");
+          backFromSwipe();
+          const status=root?.querySelector(".sf-results-tools .sf-muted");
+          if(status)status.textContent=n+(n===1?" foto en papelera local · ":" fotos en papelera local · ")+status.textContent;
+        }finally{checking=false;upd();}
+      }
       const grid = h("div", { class: "sf-grid" });
       let includeOld = false;
       const ids = () => [...fresh, ...(includeOld ? old : [])].filter((it) => dec(it.id) === kind).map((it) => it.id);
@@ -970,47 +2136,68 @@
         const n = ids().length;
         head.textContent = `${title}: ${n} fotos`;
         markBtn.textContent = `${markLabel} ${n} en Google Fotos…`;
-        markBtn.disabled = n === 0;
+        markBtn.disabled = checking||n===0;
+        if(sendLocal){
+          const count=fresh.filter(it=>dec(it.id)==="del").length;
+          sendLabel.textContent="Enviar a papelera local ("+count.toLocaleString("es-CO")+")";
+          sendLocal.disabled=checking||!count;
+          sendLocal.hidden=!fresh.length;
+          markBtn.textContent=subset?"Vista previa en Google Fotos":"Marcar en Google Fotos";
+          markBtn.hidden=!n;
+        }else if(subset){
+          markBtn.textContent=(kind==="del"?"Eliminar":"Archivar")+" las "+n+" seleccionadas";
+          if(kind==="del")markBtn.className="sf-btn sf-quiet";
+        }
       };
       for (const it of fresh) {
         const cell = h("div", { class: "sf-cell " + STATE_UI[kind][0], title: "Clic para cambiar de idea" },
           h("img", { src: sizedUrl(it.thumb, "w300-h300-c"), alt: "", loading: "lazy" }),
           h("span", { class: "sf-state" }, STATE_UI[kind][1]));
-        cell.onclick = () => {
+        cell.onclick = async () => {
           // eliminar/archivar → conservar → (vuelve)
+          if(checking||!current()||locked.has(it.id))return;
           const cur = dec(it.id);
+          if(cur!==kind&&kind==="del"&&!await allowDiscard([it.id]))return;
+          if(checking||!current()||locked.has(it.id)||dec(it.id)!==cur)return;
           setDec(it.id, cur === kind ? "keep" : kind);
+          if(subset)G.info[it.id]={date:it.date||"",s:it.month?monthTitle(it.month):"Búsqueda",review:subset.label};
           cell.className = "sf-cell " + STATE_UI[dec(it.id)][0];
           cell.querySelector(".sf-state").textContent = STATE_UI[dec(it.id)][1];
           saveGlobal(); upd();
         };
         grid.append(cell);
       }
-      markBtn.onclick = () => confirmAndMark(new Set(ids()), kind);
+      markBtn.onclick = () => {
+        const targets=new Set(ids());
+        if(!subset)return confirmAndMark(targets,kind);
+        previewBatch(deck().items.filter(i=>targets.has(i.id)),deck().label,kind,{includeOld});
+      };
       upd();
-      return h("div", { class: "sf-section" }, head,
-        h("div", { class: "sf-row" }, markBtn,
+      return h("div", { class: "sf-section" }, local&&fresh.length?null:head,
+        h("div", { class: "sf-row" }, sendLocal,markBtn,
           old.length ? h("label", { class: "sf-muted" },
             h("input", { type: "checkbox", onchange: (e) => { includeOld = e.target.checked; upd(); } }),
             ` incluir ${old.length} que ya marcaste antes (por si no terminaste de ${kind === "del" ? "borrarlas" : "archivarlas"})`) : null),
         fresh.length ? grid : h("p", { class: "sf-muted" }, "Ninguna nueva."));
     };
-    const m = (S.label || "").toLowerCase().match(/^(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre) (\d{4})$/);
+    const m = (deck().label || "").toLowerCase().match(/^(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre) (\d{4})$/);
     page(
-      h("h2", {}, `Resumen · ${S.label || searchLabel()}`),
-      h("p", { class: "sf-muted" },
-        pending ? `Aún te faltan ${pending} fotos por revisar (no se marcarán). ` : "",
-        "Toca una foto para cambiar de idea. Al marcar, las fotos quedan SELECCIONADAS en Google Fotos y TÚ pulsas el botón final. Marca una tanda a la vez (primero eliminar, luego archivar)."),
+      h("div",{class:"sf-row"},btn(subset?"← Volver a resultados":"← Volver",backFromSwipe,"sf-ai"),
+        subset && deck().history.length ? btn("↶ Deshacer última",undo) : null,
+        subset?.more && !pending ? btn("Seguir con más resultados",subset.more,"sf-primary") : null,
+        account&&hasChromeStorage ? iconBtn("bin","Ver papelera local",()=>showCenter(null,"bin"),"sf-ai") : null),
+      h("h2", {}, `Resumen · ${deck().label || searchLabel()}`),
+      pending?h("p",{class:"sf-muted"},pending+" sin revisar"):null,
       h("div", { class: "sf-row" },
         pending ? btn("Seguir revisando", showSwipe) : null,
         m ? btn("Siguiente mes →", () => goDate(nextMonth(m[1], +m[2]))) : null,
         btn("Cerrar", closeOverlay)),
-      section("del", "🗑 Para eliminar", "Marcar"),
+      section("del", "En papelera local", "Marcar"),
       section("arch", "📦 Para archivar", "Marcar"));
   }
 
   async function confirmAndMark(ids, kind) {
-    if (!ids.size) return;
+    if (!ids.size||kind==="del"&&!await allowDiscard(ids)) return;
     const what = kind === "del" ? "eliminar (papelera)" : "archivar";
     if (!confirm(`Se van a SELECCIONAR ${ids.size} fotos en Google Fotos para ${what}.\n\nNo se borrará ni archivará nada todavía: después revisas la selección y pulsas TÚ el botón de Google.\n\n¿Continuar?`)) return;
     markInGrid(ids, kind);
@@ -1019,57 +2206,172 @@
   // =====================================================================
   // Fase 4: marcar / desmarcar casillas en la cuadrícula
   // =====================================================================
-  async function walkGrid(ids, wantChecked, onStatus, isStopped) {
-    const done = new Set();
-    const scroller = getScroller();
-    // Hasta 2 pasadas de arriba abajo: la segunda recoge las que se escaparon.
-    for (let pass = 1; pass <= 2 && !isStopped() && done.size < ids.size; pass++) {
+  function selectionCount() {
+    const bars = document.querySelectorAll('header, [role="toolbar"], [role="menubar"], [role="banner"], [role="status"], [aria-live], [aria-label*="seleccionad" i], [aria-label*=" selected" i]');
+    for (const bar of bars) {
+      if (root?.contains(bar) || bar.closest(".sf-queue-notice") || !isVisible(bar)) continue;
+      const label = (bar.getAttribute("aria-label") || "") + " " + (bar.innerText || "");
+      const match = label.match(/(\d+)\s+(?:(?:fotos?|elementos?|photos?|items?)\s+)?(?:seleccionad[oa]s?|selected)\b/i);
+      if (match) return Number(match[1]);
+      const reverse=label.match(/(?:seleccionad[oa]s?|selected)\s*:?\s*(\d+)\b/i);
+      if(reverse)return Number(reverse[1]);
+    }
+    // Photos also renders the count in a plain span next to the trash action.
+    for(const action of document.querySelectorAll('[aria-label="Mover a la papelera" i],[aria-label="Move to trash" i],[aria-label="Move to bin" i]')){
+      if(root?.contains(action)||!isVisible(action))continue;
+      let row=action.parentElement;
+      for(let n=0;n<8 && row && row!==document.body;n++,row=row.parentElement){
+        const r=row.getBoundingClientRect();
+        if(r.height>156||r.top>160)break;
+        for(const text of row.querySelectorAll("span")){
+          const count=text.textContent.trim().match(/^(\d+)\s+(?:seleccionad[oa]s?|selected)$/i);
+          if(count && isVisible(text) && !root?.contains(text))return Number(count[1]);
+        }
+      }
+    }
+    // The compact toolbar sometimes exposes the action only via a tooltip.
+    for(const text of document.querySelectorAll("span")){
+      if(text.childElementCount||root?.contains(text)||text.closest(".sf-queue-notice"))continue;
+      const count=text.textContent.trim().match(/^(\d+)\s+(?:seleccionad[oa]s?|selected)$/i);
+      if(!count||!isVisible(text))continue;
+      const r=text.getBoundingClientRect();
+      if(r.top>=0&&r.bottom<115&&!text.closest(TILE_SEL))return Number(count[1]);
+    }
+    return null;
+  }
+  function externalSelection(tiles, allowed) {
+    return tiles.some(a => {
+      const box = checkboxFor(a);
+      return box?.getAttribute("aria-checked") === "true" && !allowed.has(photoId(a));
+    });
+  }
+
+  // A preflight must include off-screen rows in Google's virtualized grid.
+  async function walkGrid(ids, action, job) {
+    const scroller = getScroller(), checking = action === "check", selecting = action === "mark";
+    const done = job.done;
+    const seen = new Set();
+    if (checking && selectionCount() > 0) {
+      job.reason = "Ya hay fotos seleccionadas. Quita la selección en Google Fotos y vuelve a intentarlo.";
+      return;
+    }
+    for (let pass = 0; pass < (checking ? 1 : 2) && !job.stopped(); pass++) {
       scrollTo(scroller, 0);
       await sleep(700);
       let stuck = 0;
-      while (!isStopped() && done.size < ids.size) {
-        for (const a of visibleTiles()) {
-          const id = photoId(a);
-          if (!id || !ids.has(id) || done.has(id)) continue;
-          const box = checkboxFor(a);
-          if (!box) continue; // no hay casilla segura para esta foto: no tocamos nada
-          const is = box.getAttribute("aria-checked") === "true";
-          if (is !== wantChecked) { box.click(); await sleep(80); }
-          if ((box.getAttribute("aria-checked") === "true") === wantChecked) done.add(id);
+      while (!job.stopped()) {
+        const tiles = visibleTiles();
+        if (action !== "unmark" && externalSelection(tiles, done)) {
+          job.reason = "Ya hay fotos seleccionadas. Quita la selección en Google Fotos y vuelve a intentarlo.";
+          return;
         }
-        onStatus(done.size, pass);
+        for (const a of tiles) {
+          const id = photoId(a);
+          if (!id || !a.isConnected) continue;
+          if(action!=="unmark"&&ids.has(id)&&!singleAsset(a)){job.reason="Hay un bloque de fotos. Revisa sus imágenes por separado.";return;}
+          if (checking) seen.add(id);
+          const box = checkboxFor(a);
+          const state = box?.getAttribute("aria-checked");
+          if (!["true", "false"].includes(state)) {
+            if (checking) { job.reason = "No pude verificar todas las casillas. No se inició la selección."; return; }
+            continue;
+          }
+          if (checking || !ids.has(id) || done.has(id)) continue;
+          if (selecting && state === "true") { job.reason = "La selección cambió durante el proceso."; return; }
+          if (state !== String(selecting)) {
+            if (job.stopped() || !a.isConnected || photoId(a) !== id) return;
+            if (selecting && hasChromeStorage) {
+              const keys=[protectedKey(id), SwipeLibrary.prefix(scope)+id];
+              const check=await chrome.storage.local.get(keys);
+              if (locked.has(id) || check[keys[0]] || check[keys[1]]?.unavailable) {
+                job.reason="Hay una foto protegida o no disponible. Revisa el resumen."; return;
+              }
+              if (job.stopped() || !a.isConnected || photoId(a)!==id || checkboxFor(a)!==box || box.getAttribute("aria-checked")!=="false") return;
+            }
+            if(selecting&&!singleAsset(a)){job.reason="La casilla ya no es individual.";return;}
+            box.click();
+            await sleep(100);
+          }
+          if (box.getAttribute("aria-checked") === String(selecting)) done.add(id);
+        }
+        if (!checking) {
+          job.status.textContent = (selecting ? "Seleccionadas " : "Desmarcadas ") + done.size + " de " + ids.size;
+          if (done.size === ids.size) return;
+        }
+        if (job.stopped()) return;
         const before = scroller.scrollTop;
         scrollTo(scroller, before + scroller.clientHeight * 0.7);
         await sleep(450);
-        if (scroller.scrollTop <= before + 2) { stuck++; await sleep(600); if (stuck >= 3) break; } else stuck = 0;
+        if (scroller.scrollTop <= before + 2) {
+          await sleep(600);
+          if (++stuck >= 3 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 3) break;
+          if (stuck >= 5) { job.reason = "No se pudo recorrer toda la cuadrícula."; return; }
+        } else stuck = 0;
       }
     }
-    return done;
+    if (checking && !job.stopped() && S.items.some(it => !seen.has(it.id))) {
+      job.reason = "Faltan resultados de esta revisión. Vuelve a leer la búsqueda antes de marcar.";
+    }
   }
 
-  async function markInGrid(ids, kind) {
+  async function markInGrid(ids, kind, undoMark = false) {
     openOverlay();
-    mode = "mark";
-    root.classList.add("sf-see-through");
-    const status = h("p", {}, "Marcando…");
-    let stop = false;
-    panel(h("h2", {}, "Seleccionando en Google Fotos"), status, btn("Detener", () => (stop = true)));
-    const marked = await walkGrid(ids, true, (n, pass) => (status.textContent = `Seleccionadas ${n} de ${ids.size}…` + (pass > 1 ? " (segunda pasada)" : "")), () => stop);
-    const now = Date.now();
-    for (const id of marked) G.m[id] = now;
-    S.lastMarked = { kind, ids: [...marked], at: now };
-    saveGlobal(true);
-    await saveState();
-    root.classList.remove("sf-see-through");
+    mode = undoMark ? "unmark" : "mark";
+    const view = root, url = sessionUrl;
+    const job = {
+      reason: "", done: new Set(),
+      status: h("p", {}, undoMark ? "Quitando selección…" : "Verificando que no haya una selección previa…"),
+      stopped() {
+        if (!this.reason && (view !== root || location.href !== url || !sameAccount())) this.reason = "Cambió la página o la cuenta.";
+        return !!this.reason;
+      },
+    };
+    const stop = () => { job.reason = "Proceso detenido."; job.status.textContent = "Deteniendo…"; };
+    stopSelection = stop;
+    panel(h("h2", {}, undoMark ? "Quitando la selección" : "Seleccionando en Google Fotos"),
+      job.status, btn("Detener (Esc)", stop));
+    try {
+      // An old summary may include a photo locked or trashed in another tab.
+      if (!undoMark && hasChromeStorage) {
+        const list=[...ids];
+        const latest=await store.get(globalKey());
+        for(let n=0;n<list.length && !job.stopped();n+=250){
+          const batch=list.slice(n,n+250),pre=SwipeLibrary.prefix(scope);
+          const checks=await chrome.storage.local.get(batch.flatMap(id=>[protectedKey(id),pre+id]));
+          if(batch.some(id=>latest?.d?.[id]!==kind || locked.has(id) ||
+              checks[protectedKey(id)] || checks[pre+id]?.unavailable)){
+            job.reason="Hay una decisión nueva o una foto protegida o no disponible. Actualiza el resumen.";
+          }
+        }
+      }
+      if (!undoMark && !job.stopped()) await walkGrid(ids, "check", job);
+      if (!job.stopped()) await walkGrid(ids, mode, job);
+      if (!undoMark && !job.stopped()) {
+        const count = selectionCount();
+        if (count !== null && count !== job.done.size) job.reason = "El contador de Google Fotos no coincide.";
+      }
+    } catch { job.reason = "No se pudo completar el recorrido."; }
+    finally { if (stopSelection === stop) stopSelection = null; }
+    if (view !== root) return;
+    const done = job.done, now = Date.now();
+    if (undoMark) {
+      for (const id of done) delete G.m[id];
+      const left = [...ids].filter(id => !done.has(id));
+      S.lastMarked = left.length ? { ...S.lastMarked, ids: left } : null;
+    } else if (done.size) {
+      for (const id of done) G.m[id] = now;
+      S.lastMarked = { kind, ids: [...done], at: now };
+    }
+    await Promise.all([saveGlobal(), saveState()]);
+    if (view !== root) return;
     root.replaceChildren();
-    const missing = ids.size - marked.size;
-    const howTo = kind === "del"
-      ? "Si todo está bien, pulsa TÚ el icono de la papelera (🗑) arriba a la derecha. Quedan 60 días en la papelera."
-      : "Si todo está bien, abre TÚ el menú ⋮ (arriba a la derecha) y elige “Archivar” (o pulsa Mayús + A).";
-    panel(h("h2", {}, `Listo: ${marked.size} fotos seleccionadas`),
-      missing ? h("p", { class: "sf-warn" }, `${missing} no se pudieron seleccionar (no aparecieron en la página o no encontré su casilla con seguridad).`) : null,
-      h("p", {}, "Revisa el contador de seleccionadas arriba en Google Fotos. " + howTo),
-      h("p", { class: "sf-muted" }, "Si algo no cuadra: pulsa la X de Google Fotos, o “🛟 Selección y respaldo → Quitar la selección”."),
+    const partial = job.stopped() || done.size !== ids.size;
+    panel(h("h2", {}, (partial ? "Revisión necesaria" : "Listo") + " · " + done.size + " de " + ids.size + (undoMark ? " desmarcadas" : " seleccionadas")),
+      job.reason ? h("p", { class: "sf-warn" }, job.reason) : null,
+      partial ? h("p", {}, "No borres ni archives. Revisa la selección y usa la X de Google Fotos para limpiarla.") :
+        h("p", {}, undoMark ? "Se conservaron tus decisiones." :
+          "Comprueba que el contador de Google Fotos sea " + done.size + " y revisa las fotos. Si coincide, " +
+          (kind === "del" ? "puedes pulsar la papelera." : "puedes elegir Archivar en el menú.")),
       btn("Cerrar y revisar la selección", closeOverlay, "sf-primary"));
   }
 
@@ -1082,7 +2384,7 @@
     return i === 11 ? `enero ${year + 1}` : `${MONTHS[i + 1]} ${year}`;
   }
   function goDate(q) {
-    try { sessionStorage.setItem("swipefotos:autostart", "1"); } catch {}
+    try { sessionStorage.setItem("swipefotos:autostart", q); } catch {}
     closeOverlay();
     const acct = (location.pathname.match(/^\/u\/\d+/) || [""])[0]; // conservar la cuenta (/u/0, /u/1…)
     location.assign("https://photos.google.com" + acct + "/search/" + encodeURIComponent(q));
@@ -1093,7 +2395,7 @@
     const y = new Date().getFullYear();
     const month = h("select", { class: "sf-input" }, h("option", { value: "" }, "Todo el año"), MONTHS.map((m) => h("option", { value: m }, m)));
     const year = h("input", { class: "sf-input", type: "number", min: "1990", max: String(y), value: String(y - 1) });
-    panel(h("h2", {}, "📅 Revisar por fecha"),
+    panel(h("h2", {}, "Revisar por fecha"),
       h("p", {}, "Abre en Google Fotos la búsqueda de ese mes o año y empieza la revisión sola."),
       h("div", { class: "sf-row" }, month, year),
       h("p", { class: "sf-muted" }, "Consejo: mes por mes es más rápido que un año entero. Al terminar un mes, el resumen te ofrece “Siguiente mes →”."),
@@ -1124,7 +2426,7 @@
     };
     renderCustom();
     const gpu = h("input", { type: "checkbox", checked: draft.gpu, onchange: (e) => (draft.gpu = e.target.checked) });
-    page(h("h2", {}, "⚙️ Ajustes"),
+    page(h("h2", {}, "Ajustes"),
       h("h3", {}, "Qué hacer con cada tipo de foto"),
       h("div", { class: "sf-builtin" }, BUILTIN.filter((c) => !c.fixed).map((c) =>
         h("div", { class: "sf-row" }, h("span", { class: "sf-bl" }, c.label), actionSel(draft.builtin[c.key] || "del", (v) => (draft.builtin[c.key] = v))))),
@@ -1184,19 +2486,19 @@
     const maxCat = Math.max(1, ...Object.values(byCat));
     const searches = Object.values(G.searches).sort((a, b) => b.at - a.at).slice(0, 30);
     const fmt = (t) => new Date(t).toLocaleDateString("es-CO", { day: "numeric", month: "short", year: "numeric" });
-    page(h("h2", {}, "📊 Estadísticas"),
+    page(h("h2", {}, "Estadísticas"),
       h("div", { class: "sf-stats" },
         [["Fotos decididas", ids.length], ["🗑 Para eliminar", c.del], ["📦 Para archivar", c.arch], ["✓ Conservadas", c.keep], ["Marcadas en Google Fotos", marked], ["Decididas esta semana", week], ["Espacio de las marcadas para eliminar", fmtSize(ids.filter((id) => G.d[id] === "del").reduce((a, id) => a + (G.size[id] || 0), 0)) ]]
           .map(([k, v]) => h("div", { class: "sf-stat" }, h("b", {}, String(v)), h("span", {}, k)))),
-      h("h3", {}, "Eliminadas o archivadas por tipo"),
+      h("h3", {}, "Para eliminar o archivar por tipo"),
       h("div", {}, Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
         h("div", { class: "sf-barrow" }, h("span", { class: "sf-bl" }, k), h("div", { class: "sf-hbar" }, h("div", { style: `width:${(100 * v) / maxCat}%` })), h("span", {}, String(v))))),
-      (why.dup || why.quality) ? h("p", { class: "sf-muted" }, `De las eliminadas: ${why.dup} eran repetidas y ${why.quality} borrosas u oscuras.`) : null,
+      (why.dup || why.quality) ? h("p", { class: "sf-muted" }, `Para eliminar: ${why.dup} eran repetidas y ${why.quality} borrosas u oscuras.`) : null,
       h("h3", {}, "Búsquedas revisadas"),
       searches.length ? h("table", { class: "sf-table" },
         h("tr", {}, h("th", {}, "Búsqueda"), h("th", {}, "Fotos"), h("th", {}, "Última vez")),
         searches.map((s) => h("tr", {}, h("td", {}, s.label), h("td", {}, String(s.n)), h("td", {}, fmt(s.at))))) : h("p", { class: "sf-muted" }, "Todavía ninguna."),
-      h("p", { class: "sf-muted" }, "Google Fotos tiene en total ~15.000 fotos tuyas; esto cuenta solo las que pasaron por Swipe Fotos."),
+      h("p", { class: "sf-muted" }, "Solo se cuentan decisiones de Swipe Fotos para esta cuenta. Marcar una foto no confirma que se haya borrado o archivado."),
       btn("Volver", () => start()));
   }
 
@@ -1226,27 +2528,14 @@
   async function unmarkLast() {
     const lm = S && S.lastMarked;
     if (!lm || !lm.ids.length) return;
-    openOverlay();
-    mode = "unmark";
-    root.classList.add("sf-see-through");
-    const status = h("p", {}, "Quitando selección…");
-    let stop = false;
-    panel(h("h2", {}, "Quitando la selección"), status, btn("Detener", () => (stop = true)));
-    const ids = new Set(lm.ids);
-    const done = await walkGrid(ids, false, (n) => (status.textContent = `Desmarcadas ${n} de ${ids.size}…`), () => stop);
-    for (const id of done) delete G.m[id];
-    S.lastMarked = null;
-    saveGlobal(true); await saveState();
-    root.classList.remove("sf-see-through");
-    root.replaceChildren();
-    panel(h("h2", {}, `Listo: ${done.size} fotos desmarcadas`),
-      h("p", {}, "Tus decisiones siguen guardadas; puedes volver a marcarlas desde el resumen."), btn("Cerrar", closeOverlay, "sf-primary"));
+    return markInGrid(new Set(lm.ids), lm.kind, true);
   }
   function showSafety() {
     openOverlay();
     mode = "safety";
     const lm = S && S.lastMarked;
-    panel(h("h2", {}, "🛟 Selección y respaldo"),
+    panel(h("h2", {}, "Selección y respaldo"),
+      account && hasChromeStorage ? btn("Respaldo completo y restauración",()=>tell("backup"),"sf-primary") : null,
       h("h3", {}, "Quitar la selección"),
       lm && lm.ids.length
         ? h("div", {}, h("p", {}, `La última vez Swipe Fotos seleccionó ${lm.ids.length} fotos de esta búsqueda para ${lm.kind === "del" ? "eliminar" : "archivar"}.`),
@@ -1258,5 +2547,485 @@
         btn(`Todas mis decisiones (${Object.keys(G.d).length})`, () => exportCsv(false)),
         S ? btn("Solo esta búsqueda", () => exportCsv(true)) : null),
       btn("Volver", () => start()));
+  }
+
+  const MONTH_RUN = "swipefotos:month-run";
+  const monthTitle = key => MONTHS[Number(key.slice(5))-1] + " " + key.slice(0,4);
+  const accountPath = () => location.pathname.match(/^\/u\/\d+/)?.[0] || "";
+  const current = () => sameAccount() && sessionUrl === location.href;
+  const digItems = items => items.map(it => ({
+    ...it, pending: !dec(it.id), bytes: G.size[it.id], preview: sizedUrl(it.thumb, "w512-h512"),
+  }));
+
+  async function saveDecisions(view,draft,items,dup,origin="",live=null){
+    if (view !== root || !current()) throw Error("Cambió la cuenta o la página.");
+    if(!await allowDiscard(discardIds(draft)))throw Error("Cambios sin guardar. Revisa las personas importantes.");
+    if(pendingWrite)await pendingWrite;
+    const pre=SwipeLibrary.prefix(scope);
+    const keys=origin?items.flatMap(it=>[protectedKey(it.id),pre+it.id]):[];
+    const data=await chrome.storage.local.get([globalKey(),...keys]);
+    const latest=data[globalKey()];
+    if(origin){
+      if(!live())throw Error("La búsqueda cambió.");
+      for(const {id} of items){
+        const it=data[pre+id];
+        if(!it||it.unavailable||it.location==="trash"||locked.has(id)||data[protectedKey(id)]||latest?.m?.[id]||G.m[id])
+          throw Error("Cambió la disponibilidad de una foto. Repite la búsqueda.");
+      }
+    }
+    if (latest) for (const id of locked) latest.d[id]="keep";
+    if(!latest&&Object.keys(G.d).some(id=>!locked.has(id)))throw Error("Recarga para actualizar tus decisiones.");
+    if (latest && (Object.keys(latest.d).length !== Object.keys(G.d).length ||
+        Object.keys(latest.d).some(id => latest.d[id] !== G.d[id]))) {
+      throw Error("Se actualizaron las decisiones en otra pestaña. Vuelve a abrir el centro.");
+    }
+    if (view !== root || !current()) throw Error("Cambió la cuenta o la página.");
+    const byId = new Map(items.map(it => [it.id, it]));
+    const undo=[];
+    for (const [id, choice] of draft) {
+      for(const k of ["d","t","why","m","cat","info","size"])undo.push([G[k],id,G[k][id]]);
+      const it = byId.get(id);
+      if (!it) continue;
+      if (!choice) { clearDec(id); continue; }
+      setDec(id, choice, dup ? "dup" : undefined);
+      G.info[id] = { date: it.date || "", s: it.month ? monthTitle(it.month) : "Centro de limpieza" };
+      if(origin)G.info[id].review=origin;
+      if (it.bytes) G.size[id] = it.bytes;
+    }
+    try{await saveGlobal();}
+    catch(error){
+      for(const [map,id,v] of undo)if(v===undefined)delete map[id];else map[id]=v;
+      throw error;
+    }
+  }
+
+  function showCenter(compareIds=null,initial="") {
+    if (!account || !current()) return start();
+    openOverlay();
+    mode = "center";
+    const view = root;
+    pruneBin=SwipeCenter.show({
+      h, btn, icon, iconBtn, headerWithHome, page, scope, valid: () => view === root && current(), decisions: G.d,
+      compareIds,initial,openBin:()=>showCenter(null,"bin"),archiveHelp,swipe:reviewSubset,previewBatch,reasons:G.why,info:G.info,
+      comparePage:()=>collect(true,"compare"),swipePage:()=>collect(true,"swipe"),onGrid,
+      sizes: G.size, fmtSize, close: closeOverlay, back: () => start(),
+      digup: (text,excluded) => showDigUp(text, true,excluded), accountPath: accountPath(), sizedUrl,
+      tell, history:G.t, marked:G.m, locked, toggleLock, syncOptions, analyze:()=>analyzeLibrary(), backup:()=>tell("backup"), titleOf: monthTitle, goMonth: key => goDate(monthTitle(key)),
+      currentSummary: S?.items.length ? showSummary : null,
+      launch: async job => {
+        if (root !== view || !current()) return;
+        if (selectionCount() > 0 || externalSelection(visibleTiles(), new Set())) {
+          throw Error("Quita primero la selección de Google Fotos antes de cambiar de página.");
+        }
+        await visitMonth({ ...job, run: crypto.randomUUID(), message: "" }, view);
+      },
+      save:(draft,items,dup,label,live)=>saveDecisions(view,draft,items,dup,label,live),
+    });
+  }
+
+  async function visitMonth(job, view) {
+    const name = monthTitle(job.months[job.next]);
+    const token = crypto.randomUUID();
+    await store.set(SwipeLibrary.jobKey(scope), { ...job, token });
+    if (view !== root || !current()) return;
+    // Keep only a one-use nonce in the page. Chrome storage holds the account and interval.
+    sessionStorage.setItem(MONTH_RUN, token);
+    location.assign("https://photos.google.com" + accountPath() + "/search/" + encodeURIComponent(name));
+  }
+
+  async function resumeMonth(token) {
+    openOverlay();
+    mode = "monthly";
+    const view = root;
+    let stopped = false, conn, key, job;
+    const ctl = new AbortController();
+    const title = h("h2", {}, "Preparando la indexación");
+    const sub = h("p", { class: "sf-muted" }, "Comprobando cuenta y búsqueda…");
+    const status = h("p", { role: "status" });
+    const progress = h("progress", { max: "100", value: "0", style: "width:100%" });
+    const pause = () => {
+      stopped = true;
+      status.textContent = "Pausando…";
+      ctl.abort();
+    };
+    stopMonthly = pause;
+    activityPanel(title,sub,progress,btn("Pausar (Esc)",pause),status);
+    const active = () => !stopped && root === view && current();
+    const owned = async () => (await store.get(key))?.run === job.run;
+    const halt = message => {
+      if (root !== view) return;
+      stopMonthly = null;
+      view.replaceChildren();
+      panel(h("h2", {}, "Recorrido en pausa"), h("p", {}, message),
+        account && current() ? btn("Centro de limpieza", showCenter, "sf-primary") : null,
+        btn("Cerrar", closeOverlay));
+    };
+    try {
+      for (let i = 0; i < 60 && !identity() && !stopped; i++) await sleep(500);
+      await selectAccount();
+      if (!account) return halt("No pude comprobar la cuenta. Vuelve a abrir el centro con tu cuenta visible.");
+      key = SwipeLibrary.jobKey(scope);
+      job = await store.get(key);
+      if (!job || job.token !== token || job.next >= job.months.length) {
+        return halt("La cuenta o el recorrido ya no coinciden. No se indexó la página.");
+      }
+      const month = job.months[job.next], name = monthTitle(month);
+      const matches = () => decodeURIComponent(location.pathname).toLowerCase().endsWith("/search/" + name) ||
+        (/\/search\//.test(location.pathname) && searchLabel().toLowerCase() === name);
+      if (!matches()) return halt("Google Fotos abrió otra búsqueda. Reintenta el mes desde el centro.");
+      title.textContent = "Indexando " + name;
+      sub.textContent = "Mes " + (job.next+1) + " de " + job.months.length + " · DigUp local";
+      status.textContent = "Esperando resultados…";
+      let empty = false;
+      for (let i = 0; active() && i < 60 && !visibleTiles().length; i++) {
+        if (i >= 4 && /no (?:se encontraron resultados|hay resultados|se encontraron fotos)|sin resultados|no (?:photos|results) found/i.test(document.body.innerText)) {
+          empty = true;
+          break;
+        }
+        await sleep(500);
+      }
+      if (!active()) throw Error("La página o la cuenta cambiaron.");
+      if (!visibleTiles().length && !empty) throw Error("Google Fotos no terminó de cargar. Reintenta el mes.");
+      await Promise.all([loadGlobal(), loadSettings()]);
+      await loadProtected();
+      if (empty) {
+        job.empty.push(month);
+      } else {
+        const items = await scanGrid(active, n => { status.textContent = "Leyendo " + n + " elementos…"; }, true);
+        if (!active() || !matches() || !(await owned())) throw Error("El recorrido cambió.");
+        if (!items.length) throw Error("No pude leer las miniaturas del mes.");
+        // Persist the monthly review so global decisions are actionable in its own summary.
+        sessionKey = storageKey("search:" + name);
+        const prev = await store.get(sessionKey);
+        const ids = new Set(items.map(it => it.id));
+        S = { label: name, items, history: (prev?.history || []).filter(id => ids.has(id)),
+          prior: items.filter(it => dec(it.id)).length, lastMarked: prev?.lastMarked || null,
+          createdAt: prev?.createdAt || Date.now() };
+        indexS();
+        await saveState();
+        status.textContent = "Conectando con DigUp…";
+        conn = SwipeDigUp.connect(scope);
+        await conn.call("status");
+        const result = await SwipeDigUp.indexItems({
+          scope, items: digItems(items), month, conn, active, signal: ctl.signal,
+          measure: job.measure ? fetchSize : null,
+          progress: (n, errors) => {
+            progress.value = 100 * n / items.length;
+            status.textContent = n + " de " + items.length + " elementos · " + errors + " fallidos";
+          },
+        });
+        if (result.failed || result.done !== items.length) throw Error(result.failed + " miniaturas fallaron. Reintenta este mes para completar el índice.");
+        await loadGlobal();
+        G.searches["search:" + name] = { label: name, n: items.length, at: Date.now() };
+        await saveGlobal();
+      }
+      if (!active() || !(await owned())) throw Error("El recorrido cambió.");
+      job.next++;
+      stopMonthly = null;
+      if (job.next < job.months.length) return await visitMonth(job, view);
+      job.message = "Recorrido completado." + (job.empty.length ? " Sin resultados en " + job.empty.map(monthTitle).join(", ") + "." : "");
+      await store.set(key, { ...job, token: null });
+      if (active()) showCenter();
+    } catch (err) {
+      const message = stopped ? "Se guardaron los lotes completados. Puedes reanudar este mes." : err.message;
+      if (job && key && await owned()) await store.set(key, { ...job, token: null, message });
+      halt(message);
+    } finally {
+      conn?.close();
+      if (stopMonthly === pause) stopMonthly = null;
+    }
+  }
+
+  const tell = (action, extra={}) => chrome.runtime.sendMessage({target:"library", action, scope, ...extra});
+  const protectedKey = id => storageKey("protected:"+id);
+  let locked = new Set();
+  async function loadProtected() {
+    locked = new Set();
+    if (!hasChromeStorage || !account) return;
+    const pre=protectedKey("");
+    const keys=await chrome.storage.local.getKeys();
+    locked=new Set(keys.filter(k=>k.startsWith(pre)).map(k=>k.slice(pre.length)));
+    for (const id of locked) G.d[id]="keep";
+  }
+  if (hasChromeStorage) chrome.storage.onChanged.addListener((changes,area) => {
+    if (area!=="local" || !scope) return;
+    if(pruneBin&&current()){
+      const prefix=SwipeLibrary.prefix(scope),removed=new Set();
+      for(const [k,{newValue:it}] of Object.entries(changes)){
+        if(k.startsWith(prefix)&&(it?.location==="trash"||it?.unavailable==="trash"))removed.add(k.slice(prefix.length));
+      }
+      if(removed.size)pruneBin(removed);
+    }
+    const pre=protectedKey("");
+    for (const [key,change] of Object.entries(changes)) if(key.startsWith(pre)){
+      const id=key.slice(pre.length);
+      if (change.newValue) { locked.add(id); G.d[id]="keep"; }
+      else locked.delete(id);
+    }
+  });
+  async function toggleLock(id, it) {
+    if (!current() || !account || !hasChromeStorage) return;
+    const latest=await store.get(globalKey());
+    if(!current())return;
+    if(latest?.d && (Object.keys(latest.d).some(k=>!locked.has(k)&&latest.d[k]!==G.d[k]) ||
+      Object.keys(G.d).some(k=>!locked.has(k)&&!latest.d[k]))){
+      alert("Las decisiones cambiaron en otra pestaña. Vuelve a abrir Swipe Fotos.");
+      return;
+    }
+    if (locked.has(id)) {
+      const row=await store.get(SwipeLibrary.prefix(scope)+id);
+      if((await SwipeInsights.exclusions(scope)).matches({...it,...row,id})){
+        alert("Esta foto tiene una exclusión permanente. Desactiva la regla en Exclusiones antes de quitar su protección.");return;
+      }
+      if(!current())return;
+      if (!confirm("¿Quitar la protección? La foto se seguirá conservando hasta que cambies su decisión.")) return;
+      await store.set(storageKey("exception:"+id),true);
+      await store.remove(protectedKey(id)); locked.delete(id);
+      setDec(id,"keep");
+    } else {
+      if (selectionCount()>0 || externalSelection(visibleTiles(),new Set())) {
+        alert("Primero quita la selección actual de Google Fotos."); return;
+      }
+      await store.remove(storageKey("exception:"+id));
+      await store.set(protectedKey(id), Date.now());
+      locked.add(id); setDec(id,"keep");
+      if (it) G.info[id]={date:it.date||"",s:"Protegidas"};
+    }
+    await saveGlobal();
+  }
+
+  async function syncOptions(recent=false) {
+    openOverlay(); mode="sync-options";
+    const view=root, previous=await SwipeSync.load(scope);
+    if(root!==view || !current()) return;
+    const daily=h("input",{type:"checkbox",checked:!!previous.daily});
+    const status=h("p",{class:"sf-muted",role:"status"},previous.note || "Aún no se ha sincronizado esta cuenta.");
+    const date=t=>new Date(t).toLocaleString("es-CO");
+    const launch=async type=>{
+      try {
+        if(!current()||view!==root) return;
+        if(selectionCount()>0||externalSelection(visibleTiles(),new Set())) throw Error("Quita primero la selección de Google Fotos.");
+        const latest=await SwipeSync.load(scope);
+        if(latest.run!==previous.run || latest.phase!==previous.phase)throw Error("El recorrido cambió. Vuelve a abrir esta pantalla.");
+        const job = type==="resume" ? {...latest} : {
+          phase:"photos",full:type==="full",added:0,reused:0,trash:0,warnings:[],
+          last:previous.last,lastFull:previous.lastFull,
+        };
+        Object.assign(job,{attempt:crypto.randomUUID(),run:job.run||crypto.randomUUID(),acct:accountPath(),daily:daily.checked,note:"Recorrido en curso"});
+        if(!await tell("schedule",{enabled:daily.checked})) throw Error("No se pudo actualizar el horario.");
+        await nextPhase(job);
+      } catch(e){ status.textContent=e.message; }
+    };
+    daily.onchange=async()=>{
+      if (!current()) return;
+      const state=await SwipeSync.load(scope);
+      if(await tell("schedule",{enabled:daily.checked})) {
+        await SwipeSync.save(scope,{...state,acct:accountPath(),daily:daily.checked});
+        status.textContent=daily.checked?"Actualización diaria activada.":"Actualización diaria desactivada.";
+      }
+    };
+    panel(headerBar(),h("h2",{},"Sincronizar Google Fotos"),status,
+      previous.last ? h("p",{}, "Último recorrido · "+date(previous.last)):null,
+      previous.lastFull ? h("p",{}, "Última revisión completa · "+date(previous.lastFull)):null,
+      previous.warnings?.length ? h("p",{class:"sf-warn"}, previous.warnings.join(" ")):null,
+      h("p",{},"Completa recorre la biblioteca, el archivo y la papelera. Recientes revisa hasta 300 elementos recientes y la papelera. Se reutilizan los análisis guardados."),
+      h("p",{class:"sf-muted"},"Al terminar, DigUp analiza las miniaturas pendientes en este Mac. Los elementos ausentes se separan para revisión. No se hacen cambios en Google Fotos."),
+      h("label",{},daily," Revisar toda la biblioteca cada 24 horas en Chrome"),
+      h("div",{class:"sf-row"},
+        previous.phase?btn("Reanudar sincronización",()=>launch("resume"),"sf-primary"):null,
+        previous.phase?btn("Cancelar recorrido",async()=>{
+          if(!current()||!confirm("¿Cancelar este recorrido y conservar los elementos que ya se leyeron?"))return;
+          const state=await SwipeSync.load(scope);
+          if(state.run!==previous.run||!state.phase)return syncOptions();
+          await SwipeSync.save(scope,{...state,phase:null,run:null,note:"Recorrido cancelado. Se conservaron los elementos leídos."});
+          if(current())showCenter();
+        }):null,
+        btn("Completa",()=>launch("full"),"sf-primary"),btn("Recientes",()=>launch("recent")),
+        btn("Volver",showCenter)));
+    if(recent===true&&!previous.phase)await launch("recent");
+  }
+  async function nextPhase(job) {
+    if(!current()) throw Error("Cambió la cuenta.");
+    await SwipeSync.save(scope,job);
+    if(!await tell("ticket",{run:job.run})) throw Error("No se pudo preparar el recorrido.");
+    location.assign("https://photos.google.com"+job.acct+SwipeSync.path[job.phase]);
+  }
+  async function analyzeLibrary(run) {
+    if(!account||!current())return;
+    openOverlay();mode="analysis";
+    const view=root,ctl=new AbortController(),stop=()=>ctl.abort();
+    const active=()=>root===view && current()&&!ctl.signal.aborted;
+    stopMonthly=stop;
+    const status=h("p",{role:"status"},"Preparando el análisis local…");
+    const progress=h("progress",{max:"1",value:"0"});
+    activityPanel(h("h2",{},"Analizando con DigUp"),status,progress,btn("Pausar y ver el centro",stop),
+      h("p",{class:"sf-muted"},"Puedes reanudar desde el panel."));
+    let conn,warning="";
+    try {
+      const state=await SwipeSync.load(scope);
+      if(state.phase)throw Error("Termina primero la sincronización.");
+      const queue=(await SwipeLibrary.read(scope)).filter(it=>!it.unavailable && it.preview && !it.fp &&
+        (!run || state.full || it.seenRun===run));
+      progress.max=queue.length||1;
+      if(queue.length)conn=SwipeDigUp.connect(scope);
+      let failed=0;
+      for(let n=0;active()&&n<queue.length;n+=60){
+        const latest=await SwipeSync.load(scope);
+        if(latest.phase || latest.run!==state.run)throw Error("El recorrido cambió. Se guardaron los lotes completados.");
+        const items=queue.slice(n,n+60);
+        const result=await SwipeDigUp.indexItems({scope,items,conn,signal:ctl.signal,active,measure:null,
+          progress:done=>{
+            progress.value=n+done;
+            status.textContent=(n+done)+" de "+queue.length+" pendientes revisados · "+failed+" sin analizar";
+          }});
+        failed+=result.failed;
+        if(result.failed===items.length)break;
+      }
+      if(failed)warning=failed+" miniaturas sin analizar. Actualiza los enlaces con otra sincronización.";
+    } catch(e){if(active())warning=e.message;}
+    finally{
+      conn?.close();
+      if(stopMonthly===stop)stopMonthly=null;
+    }
+    if(root!==view||!current())return;
+    if(run && !ctl.signal.aborted)await tell("finished",{run});
+    if(warning){
+      view.replaceChildren();
+      panel(h("h2",{},"Análisis pendiente"),h("p",{class:"sf-warn"},warning),btn("Ver el centro",showCenter));
+    }else showCenter();
+  }
+
+
+  async function syncPage(ticket) {
+    openOverlay(); mode="sync";
+    const view=root, ctl=new AbortController();
+    let job;
+    const title=h("h2",{},"Sincronizando Google Fotos");
+    const status=h("p",{role:"status"},"Comprobando la cuenta…");
+    const progress=h("p",{class:"sf-muted"});
+    const pause=()=>{ctl.abort(); status.textContent="Pausando…";};
+    stopMonthly=pause;
+    activityPanel(title,status,null,btn("Pausar (Esc)",pause),progress);
+    const active=()=>root===view && !ctl.signal.aborted && current();
+    try {
+      for(let i=0;i<50 && !identity() && !ctl.signal.aborted;i++)await sleep(500);
+      await selectAccount();
+      if(!account||ticket.scope!==scope)throw Error("No pude verificar la cuenta del recorrido.");
+      job=await SwipeSync.load(scope);
+      if(!job.phase || job.run!==ticket.run || job.acct!==accountPath())throw Error("El recorrido cambió.");
+      const phase=job.phase;
+      const route=location.pathname.slice(job.acct.length).replace(/\/$/,"");
+      if(phase==="photos"? !["","/photos"].includes(route):route!==SwipeSync.path[phase])throw Error("Google abrió otra sección.");
+      title.textContent="Sincronizando · "+SwipeSync.label[phase];
+      await loadGlobal(); await loadProtected(); await loadState();
+      let empty=false;
+      for(let n=0;n<40 && active() && !visibleTiles().length;n++){
+        if(n>4 && /(?:papelera|archivo|biblioteca) (?:está |esta )?vací[oa]|(?:trash|archive) is empty|(?:elementos archivados|fotos archivadas) se guardar[áa]n aqu[íi]|(?:archived items|archived photos) (?:will )?(?:appear|show up) here|no hay (?:fotos|elementos)|nothing in (?:trash|archive)/i.test(document.body.innerText)) {empty=true;break;}
+        await sleep(500);
+      }
+      if (!active()) throw Error("Recorrido interrumpido.");
+      const own=async()=>{
+        const state=await SwipeSync.load(scope);
+        return active() && state.run===job.run && state.phase===phase && state.attempt===job.attempt;
+      };
+      if(!empty && !visibleTiles().length){
+        if(phase==="photos") throw Error("No se reconoció la cuadrícula de Google Fotos.");
+        job.warnings.push("No se pudo leer "+SwipeSync.label[phase]+".");
+      } else if(!empty) {
+        let processed=0;
+        const flush=async batch=>{
+          if(!batch.length || !await own()) throw Error("El recorrido se pausó o cambió.");
+          await SwipeSync.record(scope,digItems(batch),phase,job);
+          if(!await own())throw Error("El recorrido cambió.");
+          progress.textContent=job.added+" nuevos · "+job.reused+" conocidos";
+          processed+=batch.length; job.note="En curso · "+processed+" leídos en "+SwipeSync.label[phase];
+          await SwipeSync.save(scope,job);
+        };
+        await scanGrid(active,n=>{status.textContent=n+" elementos encontrados";},true,
+          {flush,trash:phase==="trash",limit:!job.full && phase==="photos"?300:Infinity});
+      }
+      if(!await own())throw Error("El recorrido se pausó o cambió.");
+      if(phase!=="trash") {
+        job.phase=phase==="photos" && job.full ? "archive":"trash";
+        await nextPhase(job);
+      } else {
+        await SwipeSync.finish(scope,job);
+        stopMonthly=null;
+        if(active()){
+          const pref=await SwipeInsights.read(scope,"preferences");
+          if(job.daily || pref.enabled){
+            if(!pref.paused)await tell("pump");
+            await tell("finished",{run:job.run});
+            if(active())showCenter();
+          }else await analyzeLibrary(job.run);
+        }
+      }
+    } catch(e){
+      const note=ctl.signal.aborted?"Pausa solicitada. Se conservaron los lotes completados.":e.message;
+      const latest=await SwipeSync.load(ticket.scope);
+      if(job?.run===ticket.run && latest.run===ticket.run && latest.attempt===job.attempt)
+        await SwipeSync.save(ticket.scope,{...latest,note});
+      if(view===root){
+        stopMonthly=null;
+        view.replaceChildren();
+        panel(h("h2",{},"Sincronización en pausa"),h("p",{class:"sf-warn"},note),
+          current() && account ? btn("Ver sincronización",syncOptions) : null,btn("Cerrar",closeOverlay));
+      }
+    } finally {
+      if(stopMonthly===pause)stopMonthly=null;
+    }
+  }
+
+  if (hasChromeStorage && typeof SwipeSync !== "undefined") {
+    chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+      if(sender.id!==chrome.runtime.id||msg?.target!=="open-panel")return;
+      if(mode==="worker"||watchingQueue)return respond(false);
+      respond(true);
+      if(root)root.focus();
+      else launchPanel();
+    });
+    tell("take").then(async ticket=>{
+      if(!ticket || root)return;
+      if(ticket.task==="batch")return runBatch(ticket);
+      if(ticket.task==="trashCheck")return checkTrashGrid(ticket);
+      if(ticket.task==="filter")return refreshFilter(ticket);
+      if(ticket.task==="panel"){
+        for(let n=0;n<50&&!identity();n++)await sleep(400);
+        return launchPanel();
+      }
+      if(ticket.task!=="pump")return syncPage(ticket);
+      for(let n=0;n<50&&!identity();n++)await sleep(400);
+      await selectAccount();
+      const valid=()=>!!account && scope===ticket.scope && current();
+      openOverlay();mode="worker";
+      document.title="Swipe Fotos · Análisis automático";
+      const view=root,info=h("p",{role:"status"}),bar=h("progress",{max:"1",value:"0"});
+      const stop=async()=>{
+        const k=SwipeInsights.key(ticket.scope,"preferences");
+        await store.set(k,{...await store.get(k),paused:true});
+      };
+      activityPanel(h("h2",{},"Análisis automático"),info,bar,btn("Pausar",stop),
+        h("p",{class:"sf-muted"},"Puedes volver al panel. Deja esta pestaña abierta."));
+      stopMonthly=stop;
+      await SwipePump.start({scope:ticket.scope,run:ticket.run,measure:fetchSize,valid,
+        paint:s=>{
+          bar.max=s.total||1;bar.value=s.done||0;
+          info.textContent=s.error || (s.status==="paused"?"En pausa":(s.done||0)+" de "+(s.total||0)+" analizados · "+(s.measured||0)+" tamaños · "+(s.status==="done"?"Finalizado":SwipePump.eta(s)));
+        },
+        finish:async()=>{
+          stopMonthly=null;
+          if(view===root)view.querySelector("button")?.remove();
+          if(valid())await tell("finished",{run:ticket.run});
+          if(root===view)panel(btn("Cerrar",closeOverlay));
+        }
+      });
+    }).catch(()=>{});
+  }
+
+
+  const token = sessionStorage.getItem(MONTH_RUN);
+  if (token && typeof SwipeLibrary !== "undefined" && hasChromeStorage) {
+    sessionStorage.removeItem(MONTH_RUN);
+    resumeMonth(token);
   }
 })();

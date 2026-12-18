@@ -1,0 +1,133 @@
+"""Exercise actual scrolling on a virtual grid. Only the confirmation is simulated."""
+import hashlib
+import html
+import http.server
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+
+root = Path(__file__).resolve().parents[1]
+mock = (root/"test/mock.html").read_text().replace("<header>", '<header><button aria-label="Cuenta de Google (demo@example.org)">Perfil</button>')
+mock = mock.replace("const sel =", "let order=Array.from({length:N},(_,i)=>i);const sel =").replace("String(i).padStart", "String(order[i]??'gone').padStart")
+mock = mock.replace("inner.append(t);", """if(location.search.includes('test=narrow')&&order[i]===468)
+  t.querySelector("a").setAttribute("aria-label","Bloque de fotos - Vertical - 12 dic 2026, 20:34:16 - 2 fotos en secuencia");
+  if(location.search.includes('test=narrow')&&order[i]>=475&&order[i]<=494)
+    t.querySelector("a").setAttribute("aria-label","Foto: copia de seguridad parcial - Vertical - 23 jul 2020, 21:24:24");
+  if(location.search.includes('test=narrow')&&order[i]>=460&&order[i]<=499){
+    const a=t.querySelector("a"), label=a.getAttribute("aria-label");
+    a.removeAttribute("aria-label");
+    setTimeout(()=>a.setAttribute("aria-label",label),410);
+  }
+  if(location.search.includes('test=narrow')&&order[i]===461&&sel.size>0)continue;
+  inner.append(t);""")
+mock = mock.replace("sel.has(id) ? sel.delete(id)", """if(location.search.includes('test=narrow')&&order[i]===497){
+          t.remove();
+          setTimeout(()=>{sel.add(id);document.getElementById('selcount').textContent=sel.size+' seleccionados';render()},1700);
+          return;
+        }
+        sel.has(id) ? sel.delete(id)""")
+scope = hashlib.sha256(b"demo@example.org").hexdigest()
+extra = """<link rel="stylesheet" href="/content.css"><script src="/learn.js"></script>
+<script src="/library.js"></script><script src="/sync.js"></script><script src="/filters.js"></script><script src="/insights.js"></script><script src="/batch.js"></script>
+<pre id="result"></pre>
+<script>
+let lastError="";window.onerror=m=>lastError=m;
+const scope="SCOPE",pre="swipefotos:v2:"+scope+":",data={};
+const scenario=new URLSearchParams(location.search).get("test");
+const full=scenario==="full";
+const narrow=scenario==="narrow";
+const prefs={version:1,documents:true,reviews:[],groups:[]};
+data[pre+"sharedFilters"]=prefs;
+if(narrow){order[467]=null;render();}
+const parts=(narrow?[[460,40],[350,4],[220,4],[92,4]]:full?[[2070,500],[1450,500],[825,500],[420,152]]:[[460,4],[350,4],[220,4],[92,4]])
+  .map(([start,n])=>Array.from({length:n},(_,i)=>"AF1Qip"+String(start+i).padStart(4,"0")));
+data[pre+"global"]={d:{},m:{}};
+for(const id of parts.flat()){
+  data[pre+"global"].d[id]="del";data[pre+"digup:"+id]={location:"photos",category:"photo"};
+}
+const task=index=>({task:"batch",automatic:narrow,criteria:JSON.stringify(prefs),scope,kind:"del",ids:parts[index],index,total:4,created:1,area:"photos",slot:"",
+  ahead:index===0?parts.slice(1).flat():[]});
+const visits=[[],[],[],[]],accepted=[];
+let current=0;
+sc.addEventListener("scroll",e=>{if(!e.isTrusted)visits[current].push(sc.scrollTop)});
+window.chrome.storage={onChanged:{addListener(){}},local:{
+  getKeys:async()=>Object.keys(data),get:async keys=>Object.fromEntries([keys].flat().map(k=>[k,data[k]])),
+  set:async p=>Object.assign(data,p)
+}};
+window.chrome.runtime={id:"test",onMessage:{addListener(){}},sendMessage:async m=>{
+  if(m.action==="take")return task(0);
+  if(m.action==="omitUnlocated")return {ids:parts[m.index].filter(id=>!m.ids.includes(id)),omitted:m.ids.length};
+  if(m.action==="batchAdvance"){
+    if(m.index===3)return {finished:true};
+    current++;
+    return {next:task(current)};
+  }
+  return true;
+}};
+SwipeBatch.watchMove=async({count})=>{
+  accepted.push([...sel].sort());
+  order=order.filter(i=>!sel.has("AF1Qip"+String(i).padStart(4,"0")));
+  if(!current){
+    if(scenario==="move")[order[350],order[18]]=[order[18],order[350]];
+    if(scenario==="gone")order[350]=null;
+    if(scenario==="lock")data[pre+"protected:"+parts[1][1]]=true;
+    if(scenario==="reflow")order.unshift(...Array.from({length:17},(_,i)=>N+i));
+  }
+  inner.style.height=Math.ceil(order.length/COLS)*H+"px";
+  sel.clear();document.getElementById('selcount').textContent="0 seleccionados";render();
+  return count;
+};
+setTimeout(()=>document.querySelector("#result").textContent=JSON.stringify({
+  visits,accepted,clicked:window.__trashClicks,selected:[...sel],
+  text:document.querySelector(".sf-root,.sf-queue-notice")?.innerText||lastError||"No panel"}),full?600000:150000);
+</script><script src="/content.js"></script>""".replace("SCOPE",scope)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        mime = "text/html; charset=utf-8"
+        if path=="/":
+            raw=mock.replace("</body>",extra+"</body>").encode()
+        elif path in ("/learn.js","/content.js","/filters.js","/insights.js","/batch.js","/library.js","/sync.js","/content.css"):
+            raw=(root/"extension"/path[1:]).read_bytes()
+            mime="text/css" if path.endswith("css") else "text/javascript"
+        else:
+            raw=b""
+        self.send_response(200)
+        self.send_header("Content-Type",mime)
+        self.send_header("Content-Length",str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self,*args):
+        pass
+
+with http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    for scenario in ["narrow","normal","reflow","move","lock","gone","full"]:
+        full=scenario=="full"
+        with tempfile.TemporaryDirectory() as profile:
+            r=subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "--headless","--disable-background-networking","--no-first-run","--disable-sync",
+                "--disable-extensions","--user-data-dir="+profile,"--window-size=1200,850",
+                "--virtual-time-budget="+("605000" if full else "155000"),"--dump-dom",
+                f"http://127.0.0.1:{server.server_port}/?n={2800 if full else 540}&test={scenario}"],
+                capture_output=True,text=True,timeout=90)
+            out=json.loads(html.unescape(re.search('<pre id="result">(.*?)</pre>',r.stdout).group(1)))
+            visits=out["visits"]
+            print(scenario,[len(v) for v in visits],len(out["accepted"]),len(out["selected"]),out["text"][:120],flush=True)
+            assert not out["clicked"] and not out["selected"]
+            stopped=scenario in ("gone","lock")
+            assert ("Lote detenido" if stopped else "Cola terminada") in out["text"]
+            expected=[(2070,500),(1450,500),(825,500),(420,152)] if full else [(460,4),(350,4),(220,4),(92,4)]
+            if scenario=="narrow": expected[0]=(460,40)
+            assert out["accepted"]==[[f"AF1Qip{i:04d}" for i in range(start,start+n) if not (scenario=="narrow" and (i in (461,467,468) or 475<=i<=494))]
+                                     for start,n in expected[:1 if stopped else 4]]
+            if scenario in ("normal","reflow","full"):
+                assert 0 in visits[0] and all(v and 0 not in v for v in visits[1:])
+            if scenario=="move":
+                assert 0 in visits[1] and 0 not in visits[2]
+    server.shutdown()

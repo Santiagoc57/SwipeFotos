@@ -9,18 +9,18 @@ const DB = new Promise((res, rej) => {
   r.onsuccess = () => res(r.result);
   r.onerror = () => rej(r.error);
 });
-async function cacheGet(ids) {
+async function cacheGet(scope, ids) {
   const db = await DB;
   return Promise.all(ids.map((id) => new Promise((res) => {
-    const q = db.transaction("emb").objectStore("emb").get(id);
+    const q = db.transaction("emb").objectStore("emb").get([scope, id]);
     q.onsuccess = () => res(q.result || null);
     q.onerror = () => res(null);
   })));
 }
-async function cachePut(items) {
+async function cachePut(scope, items) {
   const db = await DB;
   const tx = db.transaction("emb", "readwrite");
-  for (const it of items) if (!it.error) tx.objectStore("emb").put(it, it.id);
+  for (const it of items) if (!it.error) tx.objectStore("emb").put(it, [scope, it.id]);
   return new Promise((res) => (tx.oncomplete = tx.onerror = () => res()));
 }
 
@@ -40,14 +40,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg.type === "status") return sendResponse({ ok: true, progress: lastProgress, device });
       if (msg.type === "init") { gpu = !!msg.gpu; await startInit(); return sendResponse({ ok: true, device }); }
       if (msg.type === "cached") {
-        const hits = await cacheGet(msg.ids);
+        const hits = await cacheGet(msg.scope, msg.ids);
         // Resultados viejos sin nitidez/brillo se vuelven a analizar
         return sendResponse({ ok: true, results: hits.filter((x) => x && x.sharp != null) });
       }
       if (msg.type === "analyze") {
         await startInit();
         const res = await analyze(msg.images);
-        await cachePut(res);
+        await cachePut(msg.scope, res);
         return sendResponse({ ok: true, results: res });
       }
       if (msg.type === "embedText") {

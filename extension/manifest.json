@@ -1,21 +1,22 @@
 {
   "manifest_version": 3,
   "name": "Swipe Fotos",
-  "version": "0.4.1",
-  "description": "Revisa los resultados de búsqueda de Google Fotos uno por uno (← eliminar, ↑ conservar), con IA local que sugiere la basura. Nunca borra nada por sí sola.",
-  "permissions": ["storage", "unlimitedStorage", "offscreen"],
+  "version": "2.5.0",
+  "description": "Organiza Google Fotos con un índice local, búsqueda por texto y revisión de duplicados. Tú decides qué conservar, archivar o eliminar.",
+  "permissions": ["storage", "unlimitedStorage", "offscreen", "nativeMessaging", "alarms"],
   "host_permissions": ["https://photos.google.com/*"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
     {
       "matches": ["https://photos.google.com/*"],
-      "js": ["learn.js", "content.js"],
-      "css": ["content.css"],
+      "js": ["learn.js", "library.js", "sync.js", "insights.js", "pump.js", "filters.js", "selection.js", "digup.js", "media.js", "cleanup.js", "studio.js", "flow.js", "dashboard.js", "batch.js", "center.js", "content.js"],
+      "css": ["content.css", "dashboard.css"],
       "run_at": "document_idle"
     }
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
-  "icons": { "128": "icon128.png" }
+  "action": { "default_title": "Abrir Swipe Fotos", "default_icon": { "16": "swipe-16.png", "32": "swipe-32.png", "48": "swipe-48.png", "128": "swipe-128.png" } },
+  "icons": { "16": "swipe-16.png", "32": "swipe-32.png", "48": "swipe-48.png", "128": "swipe-128.png" }
 }
