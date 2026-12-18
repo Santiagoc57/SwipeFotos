@@ -59,7 +59,7 @@ chrome.runtime.onConnect.addListener(port => {
   };
   port.onDisconnect.addListener(close);
   port.onMessage.addListener(msg => {
-    if (closed || !["cached","status","classify","search","index","ocr","clear","videoStart","videoPart","videoEnd"].includes(msg?.op)) return;
+    if (closed || !["cached","status","classify","search","similar","index","ocr","clear","videoStart","videoPart","videoEnd"].includes(msg?.op)) return;
     try {
       if (!native) {
         native = chrome.runtime.connectNative("com.swipefotos.digup");

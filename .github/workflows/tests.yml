@@ -7,7 +7,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   # All synthetic: no Google account, no network to Google Photos, no API key.
-  # Not here: digup.py and media.py, which need the DigUp app and its model installed.
+  # Not here: digup.py, media.py and months.mjs, which need the DigUp app and its model installed.
   test:
     runs-on: macos-latest
     timeout-minutes: 15
