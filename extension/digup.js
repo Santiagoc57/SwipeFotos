@@ -400,7 +400,7 @@ const SwipeDigUp = (() => {
       const selectedPhoto=()=>picked.size===1?loaded.find(it=>picked.has(it.id)):null;
       const findRelated=btn([icon("search"),"Buscar similares"],()=>{
         const reference=selectedPhoto();
-        if(!blocked()&&reference?.id&&similar)similar(reference,text);
+        if(!blocked()&&reference?.fp&&similar)similar(reference,text);
       },"sf-ai sf-picked-similar");
       const reset=btn("Cancelar",()=>{
         if(blocked())return;
@@ -455,7 +455,7 @@ const SwipeDigUp = (() => {
         all.hidden=!available||n===available;
         all.title="Seleccionar todas · "+available+" disponibles";
         reset.hidden=send.hidden=!n;
-        findRelated.hidden=!similar||!selectedPhoto()?.id;
+        findRelated.hidden=!similar||!selectedPhoto()?.fp;
         glyph(h,icon,send,"bin","Enviar a papelera local ("+n+")");
         grid.classList.toggle("sf-selecting",!!n);
         status.textContent=n?n+(n===1?" seleccionada":" seleccionadas")+" de "+loaded.length:
@@ -512,7 +512,7 @@ const SwipeDigUp = (() => {
             };
             const open=h("button",{type:"button",class:"sf-open-photo",title:"Abrir en Google Fotos",
               "aria-label":"Abrir en Google Fotos · "+label,onclick:()=>window.open(link.href,"_blank","noopener,noreferrer")},"↗");
-            const related=similar&&data.id?SwipeFilters.glyph(h,icon,btn("",()=>{
+            const related=similar&&data.fp?SwipeFilters.glyph(h,icon,btn("",()=>{
               if(!blocked()&&!picked.size)similar(data,text);
             },"sf-similar"),"search","Buscar similares · "+label):null;
             grid.append(h("div",{class:"sf-result"},link,pick,fromHere,open,related));

@@ -7,9 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
-import math
 import sqlite3
-import statistics
 import struct
 import subprocess
 import sys
@@ -288,32 +286,6 @@ def vault(model, account, msg):
 
 
 
-def similar(db, where, params, key):
-    # Primary image embeddings only, never video audio or another model/account.
-    ref = db.execute("SELECT vector" + where + " AND id=?", params + (key,)).fetchone()
-    if not ref or not ref[0] or len(ref[0]) != ROW.size:
-        return {"indexed": False, "ids": []}
-    query = ROW.unpack(ref[0])
-    if not all(map(math.isfinite, query)) or not any(query):
-        return {"indexed": False, "ids": []}
-    # DigUp returns unit vectors. Their dot product is cosine similarity.
-    ranked = []
-    for other, data in db.execute("SELECT id,vector" + where + " AND id<>?", params + (key,)):
-        if not data or len(data) != ROW.size:
-            continue
-        score = sum(map(float.__mul__, query, ROW.unpack(data)))
-        if math.isfinite(score):
-            ranked.append((score, other))
-    # Background similarity varies with the reference. Keep the high tail,
-    # without discarding close copies in a library full of duplicates.
-    cutoff = 0.76
-    if len(ranked) >= 100:
-        scores = [s for s, _ in ranked]
-        cutoff = min(0.90, max(0.66, statistics.median(scores) + 2.25 * statistics.pstdev(scores)))
-    hits = sorted((pair for pair in ranked if pair[0] >= cutoff), reverse=True)
-    return {"indexed": True, "ids": [k for _, k in hits[:1000]]}
-
-
 def handle(db, model, msg):
     account = msg["scope"]
     if not re.fullmatch("[0-9a-f]{64}", account):
@@ -339,7 +311,7 @@ def handle(db, model, msg):
         return video(db, model, account, msg)
     if op == "ocr":
         return index_batch(db, model, account, msg["items"], True)
-    if op not in ("status", "cached", "index", "search", "similar", "classify"):
+    if op not in ("status", "cached", "index", "search", "classify"):
         raise ValueError("Operación desconocida.")
     model.start()
     params = (account, model.source)
@@ -347,8 +319,6 @@ def handle(db, model, msg):
     if op == "status":
         total = db.execute("SELECT count(*)" + where, params).fetchone()[0]
         return {"count": total, "model": "EmbeddingGemma 2", "dim": 768}
-    if op == "similar":
-        return similar(db, where, params, photo_id(msg["id"]))
     if op == "classify":
         return classify(db, model, where, params, msg["ids"])
     if op == "cached":
