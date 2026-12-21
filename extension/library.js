@@ -1,6 +1,38 @@
 // Visual signatures refer to decoded previews, never to the bytes of the original.
 const SwipeLibrary = (() => {
   const prefix = scope => "swipefotos:v2:" + scope + ":digup:";
+  // Existing installations keep their snapshot. A new per-photo row takes
+  // precedence, including an explicit undo. No destructive migration on launch.
+  const decisionKey=(scope,id="")=>"swipefotos:v2:"+scope+":decision:"+id;
+  const fields=["d","t","why","m","cat","info"];
+  function photoDecision(g,id){
+    const row={at:Date.now(),d:null};
+    for(const field of fields)if(g[field]?.[id]!==undefined)row[field]=g[field][id];
+    return row;
+  }
+  async function decisions(scope,ids=null,base){
+    const store=chrome.storage.local,prefix=decisionKey(scope),key="swipefotos:v2:"+scope+":global";
+    const snapshot=arguments.length>=3?base:(await store.get(key))[key];
+    const keys=ids?ids.map(id=>prefix+id):(await store.getKeys()).filter(k=>k.startsWith(prefix));
+    if(!keys.length)return snapshot;
+    const g={...snapshot};
+    for(const f of fields)g[f]={...snapshot?.[f]};
+    let found=false;
+    for(let n=0;n<keys.length;n+=500){
+      const data=await store.get(keys.slice(n,n+500));
+      for(const [k,row] of Object.entries(data)){
+        if(!row||!k.startsWith(prefix))continue;
+        const id=k.slice(prefix.length);
+        if(!/^[a-zA-Z0-9_-]{1,512}$/.test(id)||!["del","arch","keep",null].includes(row.d))
+          throw Error("Decisión guardada inválida. Revisa el respaldo.");
+        found=true;
+        for(const f of fields){
+          if(row[f]==null)delete g[f][id];else g[f][id]=row[f];
+        }
+      }
+    }
+    return found?g:snapshot;
+  }
   const jobKey = scope => "swipefotos:v2:" + scope + ":months";
   function mediaUrl(raw){
     if(!raw)return null;
@@ -161,7 +193,12 @@ const SwipeLibrary = (() => {
     for (const it of items) it.bytes = sizes[it.id] || it.bytes || 0;
     const groups = duplicates(items);
     const heavy = items.filter(i => i.video && i.bytes >= 100e6).sort((a,b) => b.bytes-a.bytes);
-    const low = items.filter(i => !i.video && i.fp && (i.fp.bright < 35 || i.fp.sharp < 40));
+    // Flat, low-detail thumbnails are stronger evidence than low light alone.
+    const low = items.filter(({video,fp,favorite}) => {
+      if(video||!fp||favorite)return false;
+      const {bright,sharp,contrast}=fp;
+      return (bright<35&&contrast<70&&sharp<65)||(sharp<40&&contrast<95);
+    });
     const categories = {
       junk: items.filter(i => !i.video && i.category === "junk"),
       dup: groups.flat(),
@@ -179,6 +216,6 @@ const SwipeLibrary = (() => {
     }
     return { categories, groups, candidates: [...candidates] };
   }
-  return { mediaUrl, prefix, jobKey, overview, hash, signature, duplicates, read, monthKey, months, partition, summarize };
+  return { decisions,decisionKey,photoDecision,mediaUrl, prefix, jobKey, overview, hash, signature, duplicates, read, monthKey, months, partition, summarize };
 })();
 if (typeof module !== "undefined") module.exports = SwipeLibrary;

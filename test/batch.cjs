@@ -65,3 +65,9 @@ assert.equal(canConfirm(spanish,500,499),false);
 assert.equal(canConfirm(spanish,500),false);
 assert.equal(canConfirm(spanish+" Advertencia",500,500),false);
 assert.equal(canConfirm(spanish.replace("Mover a la papelera","Eliminar definitivamente"),500,500),false);
+const {singleDialog}=require("../extension/batch.js");
+for(const prompt of ["¿Mover 1 foto a la papelera?","¿Mover esta foto a la papelera? Puedes restaurarla durante 60 días.","¿Mover este elemento a la papelera?"])
+  assert.ok(singleDialog(prompt+" Cancelar Mover a la papelera"));
+assert.ok(singleDialog("Move this photo to trash? Cancel Move to trash"));
+for(const prompt of ["¿Mover 2 fotos a la papelera?", "¿Mover 1 pila de fotos a la papelera?", "Mover 1 foto a la papelera y eliminar definitivamente", "¿Quitar de tu cuenta de Google?", "¿Mover esta foto a la papelera? Incluye todas las del grupo."])
+  assert.equal(singleDialog(prompt+" Cancelar Mover a la papelera"),false);

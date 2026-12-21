@@ -5,10 +5,15 @@ const SwipeInsights=(()=>{
   function documentKind(it){
     const text=plain(it.ocr);
     if(it.qr||/\b(codigo qr|qr code)\b/.test(text))return "qr";
-    if(/\b(entrada|asiento|boarding pass|puerta de embarque|boleto|admit one|fila \d+|localidad|ticketmaster)\b/.test(text))return "ticket";
-    if(/\b(factura|invoice|iva|nit|subtotal)\b/.test(text))return "bill";
-    if(/\b(comprobante|recibo|receipt|pago exitoso|transferencia|transaccion|aprobada|pago realizado)\b/.test(text))return "receipt";
-    if(/\b(apuntes|notas|tarea|capitulo|resumen|clase|leccion|notes|tema)\b/.test(text))return "note";
+    if(/\b(boarding pass|puerta de embarque|boleto|admit one|fila \d+|ticketmaster|tarjeta de embarque)\b/.test(text)||
+       /\b(asiento|butaca|localidad|entrada)\s*(n[ºo.]*)?\s*[:#-]?\s*[a-z]?\d+\b/.test(text)||
+       /\bentrada\b/.test(text)&&/\b(sector|asiento|butaca|acceso|localidad|evento)\b/.test(text))return "ticket";
+    if(/\b(factura|invoice|subtotal|facturacion|nit|iban|iva|tax id)\b/.test(text))return "bill";
+    if(/\b(comprobante|recibo|receipt|pago exitoso|transferencia|transaccion|pago realizado|extracto bancario|saldo disponible|monto total)\b/.test(text)||
+       /\b(aprobada|total|pago|abono)\b/.test(text)&&/(?:[$€]|\b(?:cop|usd|eur)\b|\d+[.,]\d+)/.test(text))return "receipt";
+    if(/\b(apuntes|tarea|capitulo|leccion|notes|notas de clase)\b/.test(text)||
+       /\b(tema|clase|resumen|notas)\s*[:#-]\s*\S/.test(text)||
+       /\b(tema|clase)\s+\d{1,2}\b/.test(text))return "note";
     return it.category==="document"?"other":"";
   }
   const score=it=>{
@@ -19,10 +24,64 @@ const SwipeInsights=(()=>{
       25*Math.max(0,1-Math.abs((f.bright??0)-130)/130)+
       15*Math.min(1,(f.contrast||0)/180)+15*Math.min(1,pixels/(it.width?12e6:262144)));
   };
-  function best(group,locked,decisions){
-    return group.filter(i=>decisions[i.id]!=="del"||locked.has(i.id)).sort((a,b)=>
-      Number(locked.has(b.id))-Number(locked.has(a.id)) ||
-      Number(decisions[b.id]==="keep")-Number(decisions[a.id]==="keep") || score(b)-score(a))[0];
+  function faceData(it){
+    const f=it.faceQuality;
+    if(it.video||it.changedMedia||it.refreshPreview||!it.fp?.digest||f?.version!==1||f.digest!==it.fp.digest)return null;
+    if(![f.count,f.sharp,f.measured,f.open,f.closed].every(v=>Number.isSafeInteger(v)&&v>=0)||
+       f.measured>f.count||f.open+f.closed>f.measured)return null;
+    return f;
+  }
+  function faceLabel(it){
+    const f=faceData(it);
+    if(!f)return "";
+    if(!f.count)return "Sin rostros detectados";
+    const eyes=f.closed?"Posibles ojos cerrados":f.open===f.count?"Ojos aparentemente abiertos":"Ojos sin evaluar";
+    return [f.count+(f.count===1?" rostro":" rostros"),eyes,
+      f.measured?(f.measured===f.count?"Nitidez facial ":"Nitidez parcial ")+f.sharp:""].filter(Boolean).join(" · ");
+  }
+  // Compare eyes or focus only when the same number of faces could be assessed
+  // on every candidate. Unmeasured features must not break a tie.
+  function copyCriteria(rows,locked,decisions){
+    const count=rows.length&&faceData(rows[0])?.count;
+    const comparable=count&&rows.every(it=>faceData(it)?.count===count&&it.faceQuality.measured===count);
+    const eyes=comparable&&rows.every(it=>it.faceQuality.open+it.faceQuality.closed===count);
+    const pixels=rows.every(i=>i.width>0&&i.height>0),bytes=rows.every(i=>i.bytes>0);
+    const dates=rows.every(i=>Number.isFinite(i.originalTime));
+    return [
+      ["Protegida",i=>Number(locked.has(i.id))],
+      ["Tu elección",i=>Number(decisions[i.id]==="keep")],
+      ["Favorita",i=>Number(!!i.favorite)],
+      ...(eyes?[["Más rostros con ojos abiertos",i=>i.faceQuality.open]]:[]),
+      ...(pixels?[["Mayor resolución",i=>i.width*i.height]]:[]),
+      ...(comparable?[["Mayor nitidez facial",i=>i.faceQuality.sharp]]:[]),
+      ...(bytes?[["Mayor peso",i=>i.bytes]]:[]),
+      ...(dates?[["Fecha original anterior",i=>-i.originalTime]]:[]),
+      ["Calidad de la miniatura",score]
+    ];
+  }
+  function orderCopies(group,locked,decisions){
+    const rows=group.filter(i=>decisions[i.id]!=="del"||locked.has(i.id));
+    const criteria=copyCriteria(rows,locked,decisions);
+    return rows.sort((a,b)=>{
+      for(const [,metric] of criteria){
+        const diff=metric(b)-metric(a);
+        if(diff)return diff;
+      }
+      return 0;
+    });
+  }
+  function copyReason(group,pick,locked,decisions){
+    const rows=orderCopies(group,locked,decisions);
+    if(rows[0]!==pick||!rows[1])return "Revisar selección";
+    for(const [label,metric] of copyCriteria(rows,locked,decisions))
+      if(metric(pick)>metric(rows[1]))return label;
+    return "Calidad equivalente";
+  }
+  function best(group,locked,decisions){return orderCopies(group,locked,decisions)[0];}
+  function moment(group){
+    if(group.some(i=>!Number.isFinite(i.when)))return "Fecha sin confirmar";
+    const times=group.map(i=>i.when),span=Math.max(...times)-Math.min(...times);
+    return span<=10000?"Posible ráfaga":span<=3600000?"Mismo momento":"Momentos distintos";
   }
   function stamp(date){
     const day=SwipeSync.dates(date),time=String(date).match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap])?\.?\s*m?\.?/i);
@@ -197,20 +256,107 @@ const SwipeInsights=(()=>{
     for(let i=0;i<eligible.length&&ids.size<50;i++)ids.add(eligible[(offset+i)%eligible.length].id);
     return {day,ids:[...ids]};
   }
+  function evidence(it,now=Date.now()){
+    const f=it.fp||{},t=plain(it.ocr),old=Number.isFinite(it.day)&&now-it.day>180*86400000;
+    if(documentKind(it))return {type:"Documento",reasons:["Revisar manualmente"],review:true};
+    if(it.video)return {type:"Video para revisar",reasons:it.flags||[],review:true};
+    const reasons=[];
+    const greeting=/\b(buenos dias|buenas noches|bendiciones|reenvia|comparte con|feliz (lunes|martes|miercoles|jueves|viernes|sabado|domingo))\b/.test(t);
+    const temporary=/\b(parqueadero|estacionamiento|parking|precio|etiqueta|pizarra|oferta)\b/.test(t);
+    const expired=it.category==="screenshot"&&old&&/\b(pedido|ruta|mapa|codigo de acceso|codigo de verificacion)\b/.test(t);
+    const blank=f.bright<15&&f.contrast<25&&f.sharp<14;
+    if(it.category==="junk")reasons.push("Formato de meme");
+    if(greeting)reasons.push("Saludo o cadena");
+    else if(it.category==="junk"&&t.trim().length>=22)reasons.push("Texto detectado");
+    if(expired)reasons.push("Captura de más de 6 meses","Código, mapa o pedido");
+    if(blank)reasons.push("Casi negra","Sin detalle visible");
+    if(temporary)reasons.push("Texto temporal");
+    const type=expired?"Captura antigua":greeting?"Saludos y cadenas":temporary?"Foto temporal":
+      blank?"Posible accidental":it.category==="junk"?"Meme":"";
+    return {type,reasons,review:temporary||expired};
+  }
+  // Index the most recent manual examples by digest and eight visual bands.
+  // Ambiguous buckets are skipped rather than scanning an entire library per photo.
+  function pastMatches(keep,drop){
+    const digests=new Map(),buckets=new Map();
+    const index=(it,choice)=>{
+      const fp=it.fp;
+      if(fp.digest)digests.set(fp.digest,choice);
+      if(!fp.colors||fp.bands?.length!==8||!(fp.contrast>=36))return;
+      let colors;
+      try{colors=atob(fp.colors);}catch{return;}
+      if(colors.length!==192)return;
+      const ref={fp,choice,colors};
+      for(let i=0;i<8;i++){
+        const key=(i<<16)|fp.bands[i];
+        if(!buckets.has(key))buckets.set(key,[]);
+        const list=buckets.get(key);
+        if(list.length<33)list.push(ref);
+      }
+    };
+    drop.forEach(it=>index(it,"del"));keep.forEach(it=>index(it,"keep"));
+    return it=>{
+      const fp=it.fp,exact=digests.get(fp.digest);
+      if(exact==="keep")return exact;
+      if(!fp.colors||fp.bands?.length!==8||!(fp.contrast>=36))return exact;
+      let match=exact,colors;
+      const tested=new Set();
+      for(let i=0;i<8;i++){
+        const list=buckets.get((i<<16)|fp.bands[i]);
+        if(!list||list.length>32)continue;
+        for(const ref of list){
+          if(tested.has(ref))continue;
+          tested.add(ref);
+          const b=ref.fp;
+          if(Math.abs((fp.ratio||1)/(b.ratio||1)-1)>.08)continue;
+          let bits=0;
+          for(let j=0;j<8&&bits<=14;j++)for(let v=fp.bands[j]^b.bands[j];v;v&=v-1)bits++;
+          if(bits>14)continue;
+          if(!colors)try{colors=atob(fp.colors);}catch{return;}
+          if(colors.length!==192)return;
+          let sum=0;
+          const max=192*18*18;
+          for(let j=0;j<192&&sum<=max;j++)sum+=(colors.charCodeAt(j)-ref.colors.charCodeAt(j))**2;
+          if(sum>max)continue;
+          if(ref.choice==="keep")return "keep";
+          match="del";
+        }
+      }
+      return match;
+    };
+  }
+  const preferenceType=(i,type=evidence(i).type)=>type||(i.category==="screenshot"?"Captura":i.category==="travel"?"Viaje":"Otra foto");
+  function preferences(data,decisions){
+    const types=new Map();
+    for(const it of data){
+      const label=preferenceType(it);
+      if(!types.has(label))types.set(label,{label,n:0,drop:0});
+      const stat=types.get(label);
+      stat.n++;stat.drop+=Number(decisions[it.id]==="del");
+    }
+    for(const [label,stat] of types){
+      if(stat.n<8)types.delete(label);
+      else stat.rate=(stat.drop+3)/(stat.n+6);
+    }
+    return types;
+  }
   function rank(rows,eligible,groups,{decisions,locked,reasons={},history={}},learn=true){
-    const samples=rows.filter(i=>i.fp&&!i.video&&!locked.has(i.id)&&!reasons[i.id]&&
-      ["keep","del"].includes(decisions[i.id])).sort((a,b)=>(history[b.id]||0)-(history[a.id]||0));
+    const samples=learn?rows.filter(i=>i.fp&&!i.video&&!i.changedMedia&&!i.refreshPreview&&!locked.has(i.id)&&!reasons[i.id]&&
+      ["keep","del"].includes(decisions[i.id])).sort((a,b)=>(history[b.id]||0)-(history[a.id]||0)):[];
     const keep=samples.filter(i=>decisions[i.id]==="keep").slice(0,1000);
     const drop=samples.filter(i=>decisions[i.id]==="del").slice(0,1000);
-    const features=it=>{
+    const traits=["Meme","Saludos y cadenas","Captura antigua","Foto temporal","Posible accidental"];
+    const features=(it,type=evidence(it).type)=>{
       const f=it.fp;
       return [it.category==="junk",it.category==="screenshot",!!documentKind(it),!!it.ocr,
         f.bright<35,f.sharp<40,f.ratio>1.15,f.ratio<.76,(f.bright||0)/255,
-        (f.contrast||0)/255,Math.min(1,Math.log1p(f.sharp||0)/9)].map(Number);
+        (f.contrast||0)/255,Math.min(1,Math.log1p(f.sharp||0)/9),...traits.map(t=>t===type)].map(Number);
     };
     const data=keep.concat(drop);
     const model=learn&&keep.length>=8&&drop.length>=8&&typeof SwipeLearn!=="undefined"?
-      SwipeLearn.train(data.map(features),data.map(i=>Number(decisions[i.id]==="del")),{epochs:65}):null;
+      SwipeLearn.train(data.map(i=>features(i)),data.map(i=>Number(decisions[i.id]==="del")),{epochs:65}):null;
+    const calibration=model?preferences(samples.slice(0,2000),decisions):new Map();
+    const match=data.length?pastMatches(keep,drop.filter(i=>!i.favorite&&!documentKind(i))):()=>null;
     const winners=new Set(),copies=new Set();
     for(const group of groups){
       winners.add(best(group,locked,decisions)?.id);
@@ -218,21 +364,33 @@ const SwipeInsights=(()=>{
     }
     const rated=[],signals=new Map();
     for(const it of eligible){
-      if(!it.fp||it.video||it.kind||winners.has(it.id))continue;
-      const p=model?SwipeLearn.predict(model,features(it)):.5;
+      if(!it.fp||it.video||it.kind||it.changedMedia||it.refreshPreview||locked.has(it.id)||winners.has(it.id))continue;
+      const info=evidence(it);
+      const prior=calibration.get(preferenceType(it,info.type));
+      const raw=model?SwipeLearn.predict(model,features(it,info.type)):.5;
+      const p=prior?.n?raw*.65+prior.rate*.35:raw;
+      const previous=!info.review&&!it.favorite&&!locked.has(it.id)&&!faceData(it)?.count?match(it):null;
+      const resembles=previous==="del"&&(!prior||prior.rate>.3)&&p>=.35;
       const copy=copies.has(it.id),junk=it.category==="junk",dark=it.fp.bright<35,blur=it.fp.sharp<40;
-      const value=(copy ? .86 : junk ? .78 : dark&&blur ? .76 : dark||blur ? .59 : .25)+(p-.5)*.65;
-      const priority=Math.min(1,Math.max(0,value));
-      signals.set(it.id,{priority,confidence:priority>=.84?"Alta":priority>=.58?"Media":"Baja",
-        affinity:!model?"":p>=.65?"drop":p<=.35?"keep":"",
-        personal:model?(p>=.65?"Sueles descartar fotos parecidas":p<=.35?"Sueles conservar fotos parecidas":""):""});
-      if(value<.68&&p<.80)continue;
-      const reason=copy?"Posible copia":junk?"Meme o cadena":dark?"Oscura":blur?"Poca nitidez":"Según tus decisiones";
+      const reasons=info.reasons.slice();
+      if(copy)reasons.push("Coincidencia visual");
+      if(resembles)reasons.push("Parecida a un descarte");
+      else if(model&&p>=.80)reasons.push("Según tus decisiones");
+      const strong=reasons.length>=2&&!info.review;
+      const value=(strong?.88:copy?.76:junk?.69:info.type?.55:dark||blur?.39:.25)+(p-.5)*.45;
+      const protect=previous==="keep"||prior?.rate<=.3;
+      const priority=protect?Math.min(.32,value):Math.min(strong?1:.82,Math.max(0,value,resembles ? .72 : 0));
+      signals.set(it.id,{priority,type:info.type,reasons,confidence:priority>=.84?"Alta":priority>=.58?"Media":"Baja",
+        resembles,affinity:protect?"keep":!model?"":p>=.65?"drop":p<=.35?"keep":"",
+        personal:previous==="keep"?"Parecida a una que conservaste":resembles?"Parecida a una que descartaste":prior?
+          prior.label+" · "+prior.drop+" de "+prior.n+" descartadas":model?(p>=.65?"Sueles descartar fotos parecidas":p<=.35?"Sueles conservar fotos parecidas":""):""});
+      if(protect||info.review||it.favorite||faceData(it)?.count||(!copy&&!strong&&p<.80)||value<.68&&p<.80)continue;
+      const reason=copy?"Posible copia":info.type||"Según tus decisiones";
       rated.push({it,value:Math.max(value,p),reason});
     }
     const top=rated.sort((a,b)=>b.value-a.value).slice(0,100);
-    return {signals,items:top.map(r=>r.it),why:new Map(top.map(r=>[r.it.id,r.reason])),trained:model?data.length:0};
+    return {signals,calibration:[...calibration.values()],items:top.map(r=>r.it),why:new Map(top.map(r=>[r.it.id,r.reason])),trained:model?data.length:0};
   }
-  return {similar,related,dayPlan,rank,stamp,plain,score,best,prepare,match,documentKind,kinds,rules,protect,key,read,exclusionTest,exclusions,saveExclusions,addLocks};
+  return {faceData,faceLabel,copyReason,evidence,similar,related,dayPlan,rank,stamp,plain,score,best,orderCopies,moment,prepare,match,documentKind,kinds,rules,protect,key,read,exclusionTest,exclusions,saveExclusions,addLocks};
 })();
 if(typeof module!=="undefined")module.exports=SwipeInsights;

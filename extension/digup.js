@@ -87,6 +87,7 @@ const SwipeDigUp = (() => {
           for(const k of Object.keys(meta)){
             const now=latest[k];
             if(now?.location==="trash"||now?.unavailable==="trash"||now?.unavailable&&!month){delete meta[k];continue;}
+            if(now?.faceQuality?.digest&&now.faceQuality.digest===meta[k].fp?.digest)meta[k].faceQuality=now.faceQuality;
             if(now?.ocrDone)meta[k]={...meta[k],ocr:now.ocr,qr:now.qr,ocrDone:true,category:now.category};
             if(now?.frames)meta[k]={...now,...meta[k]};
           }
@@ -96,7 +97,7 @@ const SwipeDigUp = (() => {
               delete meta[k];continue;
             }
             if(refreshed.has(k)){
-              for(const field of ["ocr","qr","ocrDone","frames","sound","mediaDone","videoHash","dark","duration"])delete meta[k][field];
+              for(const field of ["faceQuality","ocr","qr","ocrDone","frames","sound","mediaDone","videoHash","dark","duration"])delete meta[k][field];
               meta[k].changedMedia=true;
             }
           }
@@ -329,8 +330,7 @@ const SwipeDigUp = (() => {
       if (!text) { status.textContent = "Escribe qué quieres encontrar."; return; }
       status.textContent = "Buscando…";
       const filter=filters.read(),exclude=filter.terms;
-      const [first, rows] = await Promise.all([conn.call("search", {text,exclude}), SwipeLibrary.read(scope)]);
-      if(exclude.length&&!first.filters)throw Error("Actualiza el puente local de DigUp y vuelve a buscar.");
+      const rows=await SwipeLibrary.read(scope);
       if (!live()) return;
       const plain=s=>s.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
       const words=plain(text).split(/\s+/);
@@ -342,6 +342,9 @@ const SwipeDigUp = (() => {
         const line=plain(it.ocr);
         if(words.every(w=>line.includes(w)))exact.add(it.id);
       }
+      const first=await conn.call("search",{text,exclude,prefer:exclude.length?[...exact].slice(0,10000):[]});
+      if(!live())return;
+      if(exclude.length&&!first.filters)throw Error("Actualiza el puente local de DigUp y vuelve a buscar.");
       const priority=exclude.length?[]:[...exact];
       const seen=new Set(priority), queue=[...priority], moments=new Map(), loaded=[];
       // Count every result shown, even after a local deletion. The native service
@@ -547,7 +550,8 @@ const SwipeDigUp = (() => {
       await chrome.storage.local.remove([SwipeSync.key(scope),SwipeInsights.key(scope,"weights"),SwipeInsights.key(scope,"alternateSizes"),SwipeInsights.key(scope,"pump")]);
       const keys = chrome.storage.local.getKeys ? await chrome.storage.local.getKeys() : Object.keys(await chrome.storage.local.get(null));
       const prefix=SwipeLibrary.prefix(scope);
-      await chrome.storage.local.remove([...keys.filter(k => k.startsWith(prefix)||k.startsWith(SwipeDuplicates.proofKey(scope))),
+      await chrome.storage.local.remove([...keys.filter(k => k.startsWith(prefix)||k.startsWith(SwipeDuplicates.proofKey(scope))||
+        k.startsWith(SwipeInsights.key(scope,"route2:"))||k===SwipeInsights.key(scope,"neighbors2")),
         SwipeDuplicates.cacheKey(scope),SwipeLibrary.jobKey(scope)]);
       await refresh();
       status.textContent = "Índice de esta cuenta vacío.";

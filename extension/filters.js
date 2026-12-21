@@ -22,6 +22,20 @@ const SwipeGroups=(()=>{
     const groups=await db.get(keys);
     return keys.map(k=>[k,groups[k]]);
   }
+  // Capture exact group / item pairs, never a persistent permission for a person.
+  function intersections(groups,selected){
+    const result=[];
+    for(const [key,g] of groups){
+      if(!g?.ids?.length)throw Error("Falta un grupo de personas importantes.");
+      const ids=g.ids.filter(id=>selected.has(id));
+      if(ids.length)result.push([key,ids]);
+    }
+    return result;
+  }
+  function approved(groups,ids,exceptions=[]){
+    const allowed=new Map(exceptions.map(([key,items])=>[key,new Set(items)]));
+    return intersections(groups,new Set(ids)).every(([key,items])=>items.every(id=>allowed.get(key)?.has(id)));
+  }
   async function allow(scope,ids,ask=confirm){
     const selected=new Set(ids);
     if(!selected.size)return true;
@@ -38,7 +52,7 @@ const SwipeGroups=(()=>{
     return !matches.size||ask("Personas importantes · "+names.join(", ")+"\n"+matches.size+
       (matches.size===1?" foto coincide":" fotos coinciden")+" con tus grupos. ¿Continuar con el descarte?");
   }
-  return {prefix,path,list,overlaps,alertKey,important,allow};
+  return {prefix,path,list,overlaps,alertKey,important,intersections,approved,allow};
 })();
 
 // Shared controls for indexed collections, the local bin and DigUp.

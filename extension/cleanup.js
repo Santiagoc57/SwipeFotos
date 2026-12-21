@@ -10,7 +10,7 @@ const SwipeCleanup=(()=>{
     const keys=(await db().getKeys()).filter(k=>k.startsWith(prefix(scope)));
     return Object.values(await db().get(keys)).filter(r=>r?.ids?.length).sort((a,b)=>b.at-a.at||b.index-a.index);
   }
-  async function write(job,state){
+  async function write(job,state,timing){
     if(job.kind!=="del"||!job.parts[job.index])return;
     const key=receipt(job),{scope,index,created,total}=job;
     let r=(await db().get(key))[key];
@@ -31,8 +31,14 @@ const SwipeCleanup=(()=>{
       r.ids=r.ids.filter(id=>keep.has(id));
     }
     if(state==="failed")state=r.state==="ready"||r.state==="pending"?"pending":"stopped";
+    if(r.state==="preparing"&&timing&&[timing.locateMs,timing.selectMs].every(n=>Number.isSafeInteger(n)&&n>=0))
+      r.timing={locateMs:timing.locateMs,selectMs:timing.selectMs};
     if(state==="ready")r.readyAt=Date.now();
-    if(state==="confirmed")Object.assign(r,{confirmed:r.ids,confirmedAt:Date.now()});
+    if(state==="confirmed"){
+      Object.assign(r,{confirmed:r.ids,confirmedAt:Date.now()});
+      // A later reconciliation is not a measurement of the confirmation time.
+      if(r.timing&&r.readyAt&&r.confirmedAt>=r.readyAt)r.timing.confirmMs=r.confirmedAt-r.readyAt;
+    }
     await db().set({[key]:{...r,state}});
   }
   function pending(r){

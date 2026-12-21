@@ -21,11 +21,11 @@ window.requestAnimationFrame=cb=>setTimeout(cb,5);
 window.cancelAnimationFrame=id=>clearTimeout(id);
 const tick=()=>new Promise(r=>setTimeout(r,200));
 const check=(ok,msg)=>{if(!ok)throw Error(msg+" "+one(".st-status")?.textContent)};
-let sync=false,swipe=[],saved=[],allow=false;
+let returnFromSwipe,sync=false,swipe=[],saved=[],allow=false;
 window.confirm=()=>allow;
 const ctx={h,btn,icon,scope:"fake",info:{},marked:{},locked:new Set(["id1"]),decisions:{},
   fmtSize:n=>n>=1048576?(n/1048576).toFixed(1)+" MB":Math.round(n/1024)+" KB",syncOptions:v=>sync=v,
-  swipe:items=>swipe=items,
+  swipe:(items,label,back)=>{swipe=items;returnFromSwipe=back;},
   save:async(edits,items)=>{saved=items.map(it=>it.id);for(const [id,v] of edits)ctx.decisions[id]=v;}};
 const ui={screen,head:t=>h("h2",{},t),live:()=>true,note:(t,c)=>h("p",{class:c||"sc-note"},t),
   row:(...kids)=>h("div",{class:"sf-row"},...kids),inventory:rows,categories:{},groups:[],
@@ -35,6 +35,15 @@ const studio=SwipeStudio.controls(ctx,ui,{});
   rows[2].fp={digest:"match"};
   let ref,similarIds;
   ui.showSimilar=(it,back,eligible)=>{ref=it;similarIds=eligible.map(x=>x.id)};
+  await studio.open();await tick();
+  rows[2].faceQuality={version:1,digest:"match",count:1,measured:1,sharp:29,open:0,closed:1};
+  ui.smart.signals.set("id3",{resembles:true,confidence:"Media",reasons:[]});
+  for(const [name,id] of [["Ojos cerrados","id2"],["Como las que borré","id3"]]){
+    [...screen.querySelectorAll(".st-presets button")].find(b=>b.textContent===name).click();
+    await tick();
+    check(count(".st-card")===1&&one(".st-card").dataset.id===id,name);
+  }
+  ui.smart.signals.clear();delete rows[2].faceQuality;
   await studio.open();await tick();
   one(".st-preview img").click();
   check(!one(".sf-picked-similar").hidden&&!one(".sf-picked-similar").disabled,"similar search is visible");
@@ -94,6 +103,30 @@ const studio=SwipeStudio.controls(ctx,ui,{});
   check(count(".st-card")<180&&Number(one(".st-card").dataset.position)>290,"mode anchor "+one(".st-card").dataset.position);
   const search=one(".st-search input");search.value="café";search.dispatchEvent(new Event("input"));await tick();
   check(count(".st-card")===8&&one(".sf-more").hidden&&screen.scrollTop<5000,"reset after long scroll");
+  await studio.fiveMinutes();await tick();
+  check(count(".st-card")===300&&!count(".sf-picked")&&one(".sf-more").hidden&&one(".st-clock").textContent,"timed session");
+  check(!one('[data-id="id0"]')&&!one('[data-id="id1"]')&&screen.scrollWidth<=screen.clientWidth,"protected and responsive");
+  const timedQuery=one(".st-search input");
+  timedQuery.value="café";timedQuery.dispatchEvent(new Event("input"));await tick();
+  check(count(".st-card")===8&&one(".st-session").textContent.includes("0 de 8"),"short session");
+  click('[aria-label="Limpiar búsqueda"]');await tick();
+  check(count(".st-card")===300,"preserve cap after clearing filters");
+  click('[aria-label="Revisar con swipe"]');
+  check(swipe.length===300,"full deck");
+  const first=swipe[0].id;
+  ctx.decisions[first]="keep";ctx.decisions[swipe[1].id]="del";
+  returnFromSwipe();await tick();
+  check(count(".st-card")===298&&one(".st-session").textContent.includes("2 de 300 revisadas · 1 en papelera local"),"progress after swipe");
+  const now=Date.now;
+  Date.now=()=>now()+301000;
+  await new Promise(r=>setTimeout(r,1100));
+  check(one(".st-clock").textContent==="Tiempo cumplido"&&count(".st-card")===298&&saved.length===1,"timer is advisory");
+  click('[aria-label="Seleccionar todas las visibles"]');check(count(".sf-picked")===298,"pick remaining");
+  click(".sf-trash");await tick();
+  check(saved.length===298&&count(".st-card")===0&&one(".st-session-end")&&one(".st-session").textContent.includes("299 en papelera local"),"finish");
+  click(".st-session-end button");await tick();
+  check(count(".st-card")===300&&!one('[data-id="'+first+'"]')&&!count(".sf-picked")&&one(".st-clock").textContent==="5:00","next session");
+  Date.now=now;
   document.title="PASSED";
 })().catch(e=>document.title=e.message);
 </script>"""
@@ -103,7 +136,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for width in (390,1280):
         r = subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless",
             "--no-first-run", "--disable-extensions", "--disable-background-networking", "--disable-sync",
-            "--user-data-dir="+tmp+"/chrome", "--virtual-time-budget=6000", f"--window-size={width},840",
+            "--user-data-dir="+tmp+"/chrome", "--virtual-time-budget=12000", f"--window-size={width},840",
             "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=35)
         assert "<title>PASSED</title>" in r.stdout, r.stdout.split("<title>")[-1][:230]
         print("Suggestions toolbar, pagination, selection and local bin OK",width)

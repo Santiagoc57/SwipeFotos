@@ -20,9 +20,15 @@ const SwipeBatch = (() => {
       /(?:mover|enviar|move)\b/i.test(s)&&/(?:papelera|trash|bin)\b/i.test(s)&&
       /(?:\b(?:30|60)\s+(?:días|days)|restaurar|restore)\b/i.test(s);
   }
+  function singleDialog(text){
+    const s=text.replace(/\s+/g," ").trim();
+    if(/pila|bloque|grupo|ráfaga|secuencia|stack|burst|group|todos|todas|\ball\b|permanente|definitiv|para siempre|permanent|forever|empty|vaciar|sin posibilidad|no se puede|cannot|can't/i.test(s))return false;
+    // A generic account-removal prompt without a count is insufficient here.
+    return /^(?:¿?(?:mover|enviar) (?:1 (?:foto|elemento|v[ií]deo|archivo)|esta foto|este (?:elemento|v[ií]deo|archivo)) a la papelera|move (?:1|this) (?:photo|item|video|file) to (?:the )?(?:trash|bin))[?.!]?\s*(?:(?:puedes restaurar(?:la|lo)? (?:durante |en )?(?:30|60) días|you can restore (?:it|this (?:photo|item|video|file)) (?:for|within) (?:30|60) days)[.!]?\s*)?(?:(?:cancelar|cancel)\s*)?(?:mover a la papelera|move to (?:trash|bin))(?:(?:\s+cancelar|\s+cancel))?$/i.test(s);
+  }
   function watchMove({count,valid,selection,visible,progress,signal,preflight}){
     return new Promise((resolve,reject)=>{
-      let armed=false,confirmedAt=0,observedAt=0,settled=false;
+      let armed=false,confirmedAt=0,observedAt=0,settled=false,attentionAt=0;
       const notices=()=>{
         const nodes=new Set(document.querySelectorAll('[role="status"],[role="alert"],[aria-live]'));
         // Some Google Photos versions render the toast outside the live region.
@@ -69,6 +75,8 @@ const SwipeBatch = (() => {
       const tick=()=>{
         if(!valid())return finish("Cambió la página o la cuenta.");
         if(!confirmedAt){
+          if(attentionAt&&Date.now()-attentionAt>=60000)
+            return finish("Se agotó la espera. Cancela cualquier diálogo abierto y revisa Por verificar.");
           if(!document.hidden&&selection()!==count&&!document.querySelector('[role=dialog],[role=alertdialog],dialog[open]'))
             finish("Selección modificada. Se detuvo la preparación.");
           return;
@@ -138,7 +146,11 @@ const SwipeBatch = (() => {
         if(settled||manual)return;
         if(!valid()||document.hidden||selection()!==count||dialogs().length)return finish("Cambió la selección o la pestaña.");
         const tools=action(document);
-        if(tools.length!==1)return progress("Confirma manualmente la selección de "+count+" en Google Fotos.");
+        const needAttention=()=>{
+          attentionAt=Date.now();
+          progress("La cola se pausará en 1 minuto. Revisa Google Fotos y confirma solo si indica "+count+".");
+        };
+        if(tools.length!==1)return needAttention();
         // A modal can hide the toolbar from assistive technology. Pin its
         // rendered counter before opening it. Never infer a count from a dialog.
         const renderedCount=el=>{
@@ -184,7 +196,7 @@ const SwipeBatch = (() => {
           trigger(buttons[0]);
           return;
         }
-        if(!settled&&!manual)progress("Revisa el diálogo de Google Fotos · Solo confirma si indica "+count+".");
+        if(!settled&&!manual&&!confirmedAt)needAttention();
       }
     });
   }
@@ -195,13 +207,14 @@ const SwipeBatch = (() => {
     const resume=previous&&previous.scope===scope&&previous.slot===slot&&
       previous.created===created&&previous.area===area&&previous.index+1===index;
     const points=resume?previous.points:new Map((ticket.ahead||[]).map(id=>[id,null]));
+    // Landmarks are only for this chain in this tab. Never persist unrelated IDs.
+    const landmarks=resume?previous.landmarks:new Map();
     const width=scroller.clientWidth,extent=scroller.scrollHeight;
     if(resume){
       // Earlier removals shift the rows below them. Use measured shrinkage,
       // distributed by the number of removed tiles above each remaining tile.
       const removed=previous.removed,delta=previous.extent-extent;
-      for(const [id,y] of points){
-        if(y==null)continue;
+      const project=y=>{
         let lo=0,hi=removed.length;
         while(lo<hi){
           const mid=(lo+hi)>>>1;
@@ -209,8 +222,10 @@ const SwipeBatch = (() => {
         }
         const offset=width===previous.width&&delta>=0?
           delta*lo/removed.length:delta*y/previous.extent;
-        points.set(id,Math.max(0,y-offset));
-      }
+        return Math.max(0,y-offset);
+      };
+      for(const [id,y] of points)if(y!=null)points.set(id,project(y));
+      for(const [id,y] of landmarks)landmarks.set(id,project(y));
     }
     let missing=0;
     for(const y of points.values())if(y==null)missing++;
@@ -222,7 +237,25 @@ const SwipeBatch = (() => {
       points.delete(id);
     }
     return {
-      hints,
+      hints,points,
+      // Compare the current neighbours with the last scan. Only correct a
+      // jump when several distinct IDs agree, even if a single tile moved.
+      correction(centers,height){
+        const offsets=[];
+        for(const [id,y] of centers){
+          if(landmarks.has(id))offsets.push(y-landmarks.get(id));
+        }
+        if(offsets.length<3)return null;
+        offsets.sort((a,b)=>a-b);
+        const median=offsets[Math.floor(offsets.length/2)];
+        return offsets.filter(d=>Math.abs(d-median)<height*.25).length>=Math.max(3,offsets.length*.65)?median:null;
+      },
+      remember(centers){
+        for(const [id,y] of centers){
+          if(landmarks.size>=50000)break;
+          if(!landmarks.has(id))landmarks.set(id,y);
+        }
+      },
       get missing(){return missing;},
       has:id=>points.has(id),
       note(id,y){
@@ -232,22 +265,20 @@ const SwipeBatch = (() => {
       },
       next(centers){
         if(!points.size)return null;
-        return {scope,slot,created,area,index,points,width:scroller.clientWidth,
+        return {scope,slot,created,area,index,points,landmarks,width:scroller.clientWidth,
           extent:scroller.scrollHeight,removed:[...centers.values()].sort((a,b)=>a-b)};
       }
     };
   }
 
-  // Failures reduce only future batches. Never resume a permission to move.
+  // Isolate specific failures. A stopped batch must not throttle the entire bin.
   function recovery(rows,report=[],now=Date.now()){
     const ids=new Set(rows.map(it=>it.id)), deferred=new Set();
-    let failures=0;
     for(const r of report){
       if(!r.at||r.at>now||now-r.at>7*86400000)continue;
       for(const id of r.deferred||[])if(ids.has(id))deferred.add(id);
-      if(r.state==="stopped"&&r.ids.some(id=>ids.has(id)))failures++;
     }
-    return {deferred,limit:[500,250,100,50][Math.min(failures,3)]};
+    return {deferred,limit};
   }
   function restoreHints(data,ids,grid,now=Date.now()){
     const map=new Map();
@@ -282,7 +313,7 @@ const SwipeBatch = (() => {
     for(const it of group){
       const value=prior.get(it.id);
       if(locked.has(it.id))continue;
-      assign(it.id,it===best?"keep":value==="keep"||value==="arch"?value:"del");
+      assign(it.id,it===best?"keep":value==="keep"||value==="arch"?value:it.favorite?"keep":"del");
     }
   }
   function candidates(rows, choice, locked, marked){
@@ -309,7 +340,8 @@ const SwipeBatch = (() => {
     append(initial);
   }
 
-  function preview({h,btn,screen,rows,label,kind,history,autoAvailable,back,send,groups,valid,check,icon,refreshTrash,dateOf}){
+  function preview({h,btn,screen,rows,label,kind,history,autoAvailable,approvals,back,send,groups,valid,check,icon,refreshTrash,dateOf}){
+    const protectedIds=new Set((approvals||[]).flatMap(([,ids])=>ids));
     const plan=recovery(rows,kind==="del"?history:[]);
     const included=new Set(rows.filter(it=>!plan.deferred.has(it.id)).map(it=>it.id));
     const size=h("select",{class:"sf-input sf-batch-size","aria-label":"Tamaño de lote"},
@@ -330,6 +362,8 @@ const SwipeBatch = (() => {
     const grid=h("div",{class:"sf-grid"});
     const leave=btn(icon?[icon("arrow"),"Volver"]:"← Volver",back,"sf-ai sf-back");
     const progress=h("progress",{class:"sf-queue-progress",max:rows.length,value:"0","aria-label":"Progreso de lotes",hidden:true});
+    const summary=h("div",{class:"sf-queue-summary"});
+    const detail=h("details",{class:"sf-queue-details"});
     const removed=new Set();
     let busy=false, started=false, active=null;
     const reviewed=new Set(), completed=new Set(),omitted=new Set();
@@ -343,12 +377,24 @@ const SwipeBatch = (() => {
       if(sync)sync.hidden=!!active||(!reviewed.size&&!omitted.size)||!n;
       controls.replaceChildren();
       const remaining=parts.map((_,i)=>i).filter(i=>!completed.has(i));
-      const canChain=kind==="del"&&remaining.length>1;
+      const pendingRows=remaining.flatMap(i=>parts[i].rows);
+      const count=pendingRows.length.toLocaleString("es-CO");
+      const protectedCount=pendingRows.filter(it=>protectedIds.has(it.id)).length;
+      const canAuto=autoAvailable&&kind==="del"&&remaining.length&&!reviewed.size;
+      const grouped=kind==="del"&&(parts.length>1||canAuto);
+      const batches=h("div",{class:"sf-queue-list"});
+      const batchLabel=parts.length===1?"Lote 1":parts.length+" lotes";
+      detail.replaceChildren(h("summary",{},batchLabel+" · Opciones"),batches);
+      summary.textContent=active?"Lote "+active+" de "+parts.length:
+        !remaining.length||kind!=="del"?"":(canAuto?"Traslado automático":"Tú confirmas en Google Fotos")+
+        (protectedCount?" · "+protectedCount+" protegidas incluidas":"");
+      if(!canAuto&&approvals&&!autoAvailable&&remaining.length&&!active)
+        summary.textContent+=" · Para automatizar, activa «Sin documentos» en los filtros compartidos.";
       note.textContent=message||(!selected.length?"Selecciona una foto.":"");
       async function start(indices,automatic=false){
         if(busy||active||!valid()||indices.some(i=>completed.has(i)))return;
         size.disabled=retry.disabled=busy=leave.disabled=true;
-        for(const child of controls.children)child.disabled=true;
+        for(const child of controls.querySelectorAll("button"))child.disabled=true;
         note.textContent="Comprobando la cuenta y las decisiones…";
         const chained=indices.length>1;
         const name=i=>"Lote "+(i+1);
@@ -395,20 +441,20 @@ const SwipeBatch = (() => {
         }catch(e){update(e.message);}
         finally{busy=leave.disabled=false;size.disabled=retry.disabled=!!active||started;}
       }
-      if(autoAvailable&&kind==="del"&&remaining.length&&!reviewed.size){
+      if(canAuto){
         const auto=h("button",{type:"button",class:"sf-btn sf-trash",disabled:!!active,onclick:e=>{
           if(!e.isTrusted||busy||active||!valid()||!controls.contains(auto))return;
-          if(confirm("¿Mover "+n.toLocaleString("es-CO")+" elementos a la papelera de Google Fotos en "+remaining.length+
+          if(confirm((protectedCount?"Incluye "+protectedCount+" de personas importantes. ":"")+"¿Mover "+count+" elementos a la papelera de Google Fotos en "+remaining.length+
              " lote(s)? Se usará el total de la barra de selección si el diálogo habitual de Google no lo repite. Los bloques, las copias parciales y las fotos sin identificar quedarán pendientes. Si Google informa otro total, se intentará deshacer. La papelera no se vaciará."))
             start(remaining,true);
-        }},"Mover automáticamente");
+        }},active?"Cola activa":"Mover todo ("+count+")");
         controls.append(auto);
       }
-      if(canChain){
-        const label=active?"Cola activa":completed.size?"Continuar cola":"Iniciar cola";
+      if(kind==="del"&&remaining.length&&(parts.length>1||canAuto)){
+        const label=active?"Cola activa":canAuto?"Confirmar por lote":(completed.size?"Continuar":"Preparar todo")+" ("+count+")";
         const chain=btn(icon?[icon("play"),label]:label,()=>start(remaining),"sf-primary sf-chain");
         chain.disabled=!!active;
-        controls.append(chain);
+        (canAuto?batches:controls).append(chain);
       }
       parts.forEach(({area,rows:part},i)=>{
         const target=area==="archive"?"Archivo":"Fotos";
@@ -422,8 +468,9 @@ const SwipeBatch = (() => {
         go.disabled=!!active||done;
         if(done)go.dataset.done="true";
         if(reviewed.has(i))go.dataset.opened="true";
-        controls.append(go);
+        (grouped?batches:controls).append(go);
       });
+      if(grouped)controls.append(detail);
     };
     const cell=(it,keeper=false)=>{
       const b=h("button",{type:"button",class:"sf-cell",title:it.date||"Sin fecha",disabled:keeper},
@@ -433,7 +480,7 @@ const SwipeBatch = (() => {
         const on=included.has(it.id);
         b.className="sf-cell sf-st-"+(on?kind:keeper?"keep":"none");
         b.setAttribute("aria-pressed",String(on));
-        b.lastChild.textContent=on?verb:keeper?"Se conserva":"Fuera del lote";
+        b.lastChild.textContent=on?protectedIds.has(it.id)?"Protegida · "+verb:verb:keeper?"Se conserva":"Fuera del lote";
         b.setAttribute("aria-label",b.lastChild.textContent+" · "+(it.date||"Foto"));
       }
       b.onclick=()=>{
@@ -459,15 +506,15 @@ const SwipeBatch = (() => {
     }
     const help=h("details",{class:"sf-batch-help"},h("summary",{},"Cómo funciona"),
       h("p",{},"Antes de empezar, toca las fotos que quieras excluir. El verde indica qué se conserva. Revisa los documentos parecidos."),
-      autoAvailable?h("p",{},"Mover automáticamente autoriza solo esta cola. Si el diálogo cambia o la cantidad no coincide, revisa la selección."):null,
-      h("p",{},"Iniciar cola agrupa por fecha y reutiliza ubicaciones en cada sección. Tú confirmas cada lote en Google Fotos. Para hacer solo uno, pulsa su número. Si el total cambia, pulsa Deshacer en Google Fotos."));
+      autoAvailable?h("p",{},"Mover todo autoriza solo esta cola. Si el diálogo cambia o la cantidad no coincide, revisa la selección."):null,
+      h("p",{},"La cola agrupa por fecha y reutiliza ubicaciones. Para revisar un solo lote, abre Opciones y pulsa su número. Si el total cambia, pulsa Deshacer en Google Fotos."));
     size.onchange=()=>{if(!started&&!busy&&!active)update();};
     screen.replaceChildren(h("div",{class:"sf-batch-top"},
       h("div",{class:"sf-batch-nav"},leave,h("strong",{},label),kind==="del"&&rows.length>50?size:null,retry,help),
-      h("div",{class:"sf-lot-line"},title,controls),progress,status),grid,more);
+      h("div",{class:"sf-lot-line"},title,controls),summary,progress,status),grid,more);
     drawGrid();
     update(plan.deferred.size?plan.deferred.size+" reintentos apartados. Se conservan en la papelera local.":"");
   }
-  return {recovery,restoreHints,canConfirm,movedCount,watchMove,feed,gridRoute,split,suggest,candidates,preview,limit};
+  return {recovery,restoreHints,singleDialog,canConfirm,movedCount,watchMove,feed,gridRoute,split,suggest,candidates,preview,limit};
 })();
 if(typeof module!=="undefined")module.exports=SwipeBatch;

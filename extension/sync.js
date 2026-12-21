@@ -38,8 +38,7 @@ const SwipeSync = (() => {
           if(!old){
             // A local decision can outlive its thumbnail or the entire index.
             // Keep a negative inventory record only for known pending IDs.
-            const key="swipefotos:v2:"+scope+":global";
-            pending??=(await local().get(key))[key]?.d||{};
+            pending??=(await SwipeLibrary.decisions(scope))?.d||{};
             if(pending[it.id]!=="del")continue;
           }
           if(!seen)job.trash++;
@@ -47,6 +46,7 @@ const SwipeSync = (() => {
           if(old)job.reused++;else job.added++;
         }
         const meta=phase==="trash"?{}:{
+          position:it.position||old?.position||null,favorite:it.favorite??old?.favorite??false,
           refreshPreview:!!old?.refreshPreview||previewChanged(old,it),
           groupedTile:it.groupedTile??old?.groupedTile??false,
           tileLabelChecked:it.groupedTile!=null||!!old?.tileLabelChecked,preview:it.preview||old?.preview||null, date:it.date||old?.date||"", video:it.video,

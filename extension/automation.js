@@ -89,21 +89,8 @@ async function watchdog(){
 chrome.runtime.onStartup.addListener(setupAutomation);
 chrome.runtime.onInstalled.addListener(setupAutomation);
 
-// Log decision changes separately from selections. Neither implies deletion in Google.
-chrome.storage.onChanged.addListener((changes,area)=>{
-  if(area!=="local")return;
-  for(const [key,{oldValue,newValue}] of Object.entries(changes)){
-    if(!/^swipefotos:v2:[a-f0-9]{64}:global$/.test(key)||!newValue?.d)continue;
-    const before=oldValue?.d||{},after=newValue.d,ids=new Set([...Object.keys(before),...Object.keys(after)]);
-    const at=Date.now(),rows=[];
-    for(const id of ids){
-      if(before[id]===after[id])continue;
-      rows.push({id,choice:after[id]||"undo",at:newValue.t?.[id]||at});
-    }
-    if(rows.length)store.set({[key.slice(0,-6)+"log:"+at+":"+crypto.randomUUID()]:rows});
-  }
-});
-
+// Current decisions and their timestamps are stored per photo. The history
+// view still reads old log entries, without creating a new key on every swipe.
 // Coalesce new index entries, including manual searches, month jobs and the pump.
 // A later batch during a scan gets its own alarm. No polling of the Photos library.
 const filterAlarm=scope=>"swipe-groups:"+scope;

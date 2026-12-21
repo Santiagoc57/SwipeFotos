@@ -1,5 +1,9 @@
 """Register this unpacked extension's native host with Chrome on macOS."""
 import argparse
+import base64
+import shutil
+import tempfile
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -13,7 +17,9 @@ MANIFEST = Path.home() / "Library/Application Support/Google/Chrome/NativeMessag
 
 
 def extension_id():
-    digest = hashlib.sha256(str(ROOT / "extension").encode()).hexdigest()[:32]
+    key=json.loads((ROOT/"extension/manifest.json").read_text()).get("key")
+    seed=base64.b64decode(key,validate=True) if key else str(ROOT/"extension").encode()
+    digest = hashlib.sha256(seed).hexdigest()[:32]
     return "".join(chr(97 + int(c, 16)) for c in digest)
 
 
@@ -34,8 +40,16 @@ if __name__ == "__main__":
         directory = Path.home() / "Library/Application Support/SwipeFotos"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
-            subprocess.run(["/usr/bin/swiftc", "-O", str(ROOT / "native/media.swift"),
-                            "-o", str(directory / "media")], check=True)
+            with tempfile.TemporaryDirectory(dir=directory) as work:
+                binary=Path(work)/"media"
+                bundled=ROOT/"native/media-mac"
+                if bundled.is_file():
+                    shutil.copy2(bundled,binary)
+                    binary.chmod(0o755)
+                else:
+                    subprocess.run(["/usr/bin/swiftc","-O",str(ROOT/"native/media.swift"),
+                                    "-o",str(binary)],check=True)
+                os.replace(binary,directory/"media")
         except (OSError, subprocess.CalledProcessError):
             print("No se pudo compilar el complemento multimedia. Instala las herramientas de Xcode.")
         host.chmod(0o755)

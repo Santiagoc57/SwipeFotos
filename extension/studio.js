@@ -50,12 +50,17 @@ const SwipeStudio=(()=>{
     return clean(p);
   }
   // These constraints are evaluated locally, including after a proposed cloud plan.
-  const lenses={temporary:"Posible contenido temporal",personal:"Según tus descartes",best:"Mejor calidad primero",papers:"Por tipo de documento"};
+  const lenses={closed:"Posibles ojos cerrados",similarDrops:"Como las que borré",temporary:"Posible contenido temporal",personal:"Según tus descartes",best:"Mejor calidad primero",papers:"Por tipo de documento"};
   function intent(input){
     if(/^SF2-/.test(input.trim()))return parse(input);
     let q=normalize(input),lens="",safe=false;
     q=q.replace(/\b(?:sin (?:perder|tocar|borrar) (?:mis |los )?recuerdos|protegiendo (?:mis |los )?recuerdos|limpieza segura)\b/g,()=>{safe=true;return " ";});
-    if(/\b(perdio utilidad|ya no (?:sirve|necesito|me sirve)|temporal(?:es)?|caducad[oa]s?|vencid[oa]s?)\b/.test(q)){
+    const past=/\b(?:como las que (?:borre|he borrado|descarte|elimine)|(?:fotos )?parecidas a (?:mis descartes|las que (?:borre|descarte|elimine)))\b/;
+    if(past.test(q)){
+      lens="similarDrops";q=q.replace(past," ");
+    }else if(/\b(?:posibles )?ojos cerrados\b/.test(q)){
+      lens="closed";q=q.replace(/\b(?:posibles )?ojos cerrados\b/," ");
+    }else if(/\b(perdio utilidad|ya no (?:sirve|necesito|me sirve)|temporal(?:es)?|caducad[oa]s?|vencid[oa]s?)\b/.test(q)){
       lens="temporary";
       q=q.replace(/\b(?:(?:limpia|quita|muestrame|busca) )?(?:todo )?(?:lo )?(?:que )?(?:ya )?(?:perdio utilidad|no (?:sirve|necesito|me sirve)|contenido temporal|temporal(?:es)?|caducad[oa]s?|vencid[oa]s?)\b/g," ");
     }else if(/\b(no me aportan|suelo descartar|segun mis (?:decisiones|descartes)|como las que borro)\b/.test(q)){
@@ -108,7 +113,9 @@ const SwipeStudio=(()=>{
       }
       const signal=smart.signals.get(it.id);
       if(p.safe&&(smart.memoriesById.has(it.id)||SwipeFilters.isDocument(it)||signal?.affinity==="keep"))return false;
-      if(p.lens==="personal")return signal?.affinity==="drop";
+      if(p.lens==="closed")return !!SwipeInsights.faceData(it)?.closed;
+      if(p.lens==="similarDrops")return !!signal?.resembles&&!smart.memoriesById.has(it.id)&&!it.favorite;
+      if(p.lens==="personal")return signal?.affinity==="drop"&&!it.favorite;
       if(p.lens==="temporary")return it.kind==="qr"||it.qr||/\b(ofertas?|promocion|descuento|cupon|vigencia|vence|noticias?|titulares|escribiendo|ultimo acceso|en linea|mensaje eliminado|whatsapp|reenviado|codigo qr)\b/.test(normalize(it.ocr));
       return true;
     };
@@ -158,10 +165,10 @@ const SwipeStudio=(()=>{
   // Cache bounded native result prefixes in memory only. Intersect again on
   // every call so changing a local filter cannot bring a hidden ID back.
   const rankings=new Map();
-  async function visualRank(conn,ids,text,exclude,current,cap=160,scope=""){
+  async function visualRank(conn,ids,text,exclude,current,cap=160,scope="",prefer=[]){
     const eligible=new Set(ids),rank=new Map();
     const epoch=scope?SwipeFlow.epoch():0;
-    const key=scope&&JSON.stringify([scope,epoch,text,exclude]);
+    const key=scope&&JSON.stringify([scope,epoch,text,exclude,prefer]);
     const previous=rankings.get(key);
     if(previous&&current()&&Date.now()-previous.at<60000){
       const cached=new Map();
@@ -174,7 +181,7 @@ const SwipeStudio=(()=>{
     let offset=0,complete=false;
     const prefix=[];
     while(current()&&eligible.size&&rank.size<cap){
-      const page=await conn.call("search",{text:text||"photograph",exclude,offset});
+      const page=await conn.call("search",{text:text||"photograph",exclude,offset,...(!offset&&prefer.length?{prefer}:{})});
       if(!current())return null;
       if(exclude.length&&!offset&&!page.filters)throw Error("Actualiza el complemento de DigUp para aplicar las exclusiones.");
       if(key&&prefix.length<2400)prefix.push(...page.ids.slice(0,2400-prefix.length));
@@ -247,7 +254,8 @@ const SwipeStudio=(()=>{
       await viewWrite;
       return (await chrome.storage.local.get(viewKey))[viewKey]||{};
     }
-    async function open(initial="",take=0,album=null,deadline=0){
+    const fiveMinutes=()=>open("",300,null,{end:0,done:new Set(),current:[]});
+    async function open(initial="",take=0,album=null,session=null){
       const previous=screen.firstElementChild;
       const [state,saved,prefs,important,view]=await Promise.all([settingsStore(),SwipeGroups.list(scope),SwipeFilters.recall(scope),SwipeGroups.important(scope),loadView()]).catch(()=>[]);
       if(!live()||previous!==screen.firstElementChild)return;
@@ -284,12 +292,12 @@ const SwipeStudio=(()=>{
       const read=()=>clean({any:others,lens,safe,years,...Object.fromEntries(Object.entries(fields).map(([n,el])=>[n,el.type==="number"?Number(el.value):el.value]))});
       const more=h("details",{class:"st-extra"},h("summary",{},"Ajustar condiciones"),
         h("div",{class:"db-fields"},label("Incluir texto",text),label("Excluir",exclude),label("Antigüedad mínima en meses",months),label("Mínimo en MB",mb),label("Objetivo en MB",goal)));
-      const chips=h("div",{class:"st-chips st-presets"},["Capturas antiguas","Según mis descartes","Contenido temporal","Organizar documentos","Liberar 1 GB sin perder recuerdos"].map(q=>btn(q,()=>{manual.clear();box.value=q;change();runSearch();},"sf-quiet")));
+      const chips=h("div",{class:"st-chips st-presets"},["Capturas antiguas","Como las que borré","Ojos cerrados","Según mis descartes","Contenido temporal","Organizar documentos","Liberar 1 GB sin perder recuerdos"].map(q=>btn(q,()=>{manual.clear();box.value=q;change();runSearch();},"sf-quiet")));
       let results=[],shown=0,ranked=null,connection=null,typingTimer;
       const names=new Set(saved.map(([,group])=>normalize(group.name)));
       const visual=btn("Buscar",runSearch,"sf-primary");
       visual.title="Busca por parecido entre las sugerencias. Usa el índice local de este Mac.";
-      const clearQuery=SwipeFilters.glyph(h,icon,btn("",()=>{manual.clear();take=0;box.value="";change();if(visualOmissions(read()).length)lookup();box.focus();}),"clear","Limpiar búsqueda");
+      const clearQuery=SwipeFilters.glyph(h,icon,btn("",()=>{manual.clear();if(!session)take=0;box.value="";change();if(visualOmissions(read()).length)lookup();box.focus();}),"clear","Limpiar búsqueda");
       function stopSearch(){
         const old=connection;connection=null;old?.close();
         visual.textContent="Buscar";
@@ -318,7 +326,9 @@ const SwipeStudio=(()=>{
           clearResults();
           status.textContent="Buscando con DigUp…";info.textContent="Solo en las sugerencias que cumplen los filtros.";
           const current=()=>active()&&conn===connection;
-          const ranking=await visualRank(conn,candidates.map(it=>it.id),topic,terms,current,topic?160:Infinity,scope);
+          const words=normalize(topic).trim().split(/\s+/);
+          const prefer=topic?candidates.filter(it=>it.ocr&&words.every(w=>normalize(it.ocr).includes(w))).slice(0,10000).map(it=>it.id):[];
+          const ranking=await visualRank(conn,candidates.map(it=>it.id),topic,terms,current,topic?160:Infinity,scope,prefer);
           if(!current()||!ranking)return;
           render(ranking);
         }catch(err){
@@ -331,12 +341,12 @@ const SwipeStudio=(()=>{
       const resume=()=>{
         const returnState={plan:{...plan},visual:!!ranked,ranking:ranked,scroll:screen.scrollTop,shown,expanded:more.open,caution:caution.checked,reference:picked.size===1?[...picked][0]:null};
         const query=box.value;
-        return ()=>open(query,take,returnState,deadline);
+        return ()=>open(query,take,returnState,session);
       };
       const launch=btn("Revisar resultados",()=>{
         if(!results.length||!active())return;
         const hold={...plan},query=box.value;
-        review("smart",{title:"Sugerencias",list:results.slice(),why:smart.why,program,returnTo:resume(),coverage:"Resultados del plan · "+describe(hold)});
+        review("smart",{title:"Sugerencias",list:results.slice(),why:smart.why,program,sessionClock,returnTo:resume(),coverage:"Resultados del plan · "+describe(hold)});
       },"sf-primary");
       const active=()=>live()&&grid.isConnected;
       const next=btn("Mostrar más",()=>paint(24),"sf-more sf-primary");
@@ -431,7 +441,7 @@ const SwipeStudio=(()=>{
         const rows=loaded().filter(it=>available(it.id)&&(!picked.size||picked.has(it.id)));
         if(rows.length)ctx.swipe(rows,"Sugerencias",()=>{
           if(active()){matcher.refresh();render(ranked,shown);}
-        });
+        },null,sessionClock);
       },"sf-primary");
       const send=btn("A papelera local",async()=>{
         if(blocked()||!picked.size)return;
@@ -470,7 +480,37 @@ const SwipeStudio=(()=>{
       const analyze=h("button",{type:"button",class:"sf-btn sf-ai st-analyze",hidden:true,onclick:e=>{
         if(e.isTrusted&&!blocked()&&picked.size&&picked.size<=4)advice(loaded().filter(it=>picked.has(it.id)));
       }},"Analizar selección");
-      const program=take===25?h("span",{class:"st-clock"}):null;
+      // A timed session counts saved decisions, not clicks or loaded thumbnails.
+      // Keep the same deadline across filters, swipe, undo and return navigation.
+      const sessionClock=session?()=>{
+        const clock=h("span",{class:"st-clock",role:"timer"});
+        const tick=()=>{
+          if(!clock.isConnected)return;
+          const left=Math.max(0,Math.ceil((session.end-Date.now())/1000));
+          clock.textContent=left?Math.floor(left/60)+":"+String(left%60).padStart(2,"0"):"Tiempo cumplido";
+          if(left)setTimeout(tick,1000);
+        };
+        setTimeout(tick,0);
+        return clock;
+      }:null;
+      const program=session?h("div",{class:"st-session"}):null;
+      function timedRows(rows){
+        for(const id of session.current)if(ctx.decisions[id])session.done.add(id);
+        for(const id of session.done)if(!ctx.decisions[id])session.done.delete(id);
+        const done=session.done.size;
+        const remaining=rows.slice(0,Math.max(0,take-done));
+        session.current=remaining.map(i=>i.id);
+        if(remaining.length&&!session.end)session.end=Date.now()+5*60*1000;
+        const goal=done+remaining.length;
+        const discarded=[...session.done].filter(id=>ctx.decisions[id]==="del").length;
+        program.replaceChildren();
+        if(goal){
+          if(remaining.length)program.append(sessionClock());
+          program.append(h("progress",{max:goal,value:done,"aria-label":"Fotos revisadas"}),
+            h("span",{},num(done)+" de "+num(goal)+" revisadas · "+num(discarded)+" en papelera local"));
+        }
+        return remaining;
+      }
       const tools=h("div",{class:"st-result sf-results-tools"},status,program,modes,
         row(layout.order,layout.columns,sync,all,cancel,related,analyze,swipe,above,launch,send),choices);
       function clearResults(){
@@ -547,7 +587,13 @@ const SwipeStudio=(()=>{
         const card=h("article",{class:"st-card sf-result","data-id":it.id,"data-position":index},preview,mark,zoom);
         paintSelection(card);
         if(!details)return card;
-        if(enabled.has("reason"))card.append(h("b",{},reason));
+        if(enabled.has("reason")){
+          const info=SwipeInsights.evidence(it);
+          card.append(h("b",{},info.type||reason));
+          const reasons=smart.signals.get(it.id)?.reasons||info.reasons;
+          if(reasons.length)card.append(h("small",{},reasons.join(" · ")));
+          if(SwipeInsights.faceData(it)?.count)card.append(h("small",{},SwipeInsights.faceLabel(it)));
+        }
         const metadata=[enabled.has("date")&&(it.date||it.month),enabled.has("size")&&it.bytes&&fmtSize(it.bytes)].filter(Boolean);
         if(metadata.length)card.append(h("small",{},metadata.join(" · ")));
         const memory=smart.memoriesById.get(it.id),signal=smart.signals.get(it.id);
@@ -556,7 +602,7 @@ const SwipeStudio=(()=>{
         evidence.title="Prioridad orientativa de revisión. Comprueba cada foto.";
         if(enabled.has("priority"))card.append(evidence);
         if(enabled.has("personal")&&signal?.personal)card.append(h("small",{class:"flow-personal"},signal.personal));
-        const one=enabled.has("review")&&btn("Revisar",()=>review("smart",{title:"Sugerencias",list:[it],why:smart.why,program,returnTo:resume()}),"sf-quiet");
+        const one=enabled.has("review")&&btn("Revisar",()=>review("smart",{title:"Sugerencias",list:[it],why:smart.why,program,sessionClock,returnTo:resume()}),"sf-quiet");
         const ai=enabled.has("ai")&&h("button",{type:"button",class:"sf-btn sf-quiet",title:"Explicar esta miniatura con OpenAI",onclick:async e=>{
           if(e.isTrusted)advice([it],false,true);
         }},"Explicar con IA");
@@ -584,7 +630,8 @@ const SwipeStudio=(()=>{
             status.textContent="Pulsa Buscar para aplicar las exclusiones visuales.";info.textContent=describe(plan);return;
           }
           results=matched(plan,ranking?"":plan.text,ranking);
-          if(take)results=results.slice(0,take);
+          if(session)results=timedRows(results);
+          else if(take)results=results.slice(0,take);
           const bytes=results.reduce((n,i)=>n+(i.bytes||0),0);
           const measured=results.filter(i=>i.bytes).length;
           status.textContent=total=num(results.length)+" resultados"+(measured?" · "+fmtSize(bytes)+(measured<results.length?" parcial":""):"");
@@ -597,11 +644,18 @@ const SwipeStudio=(()=>{
           }
           if(lens==="temporary")info.textContent+=" · Según texto y antigüedad. Comprueba la vigencia.";
           if(lens==="best")info.textContent+=" · Selecciona de 2 a 4 tomas para compararlas.";
-          if(!results.length)grid.append(note(lens==="papers"&&(prefs.documents||prefs.hideDocs)?"Tu filtro excluye documentos. Sigue activo.":lens==="personal"&&!smart.trained?"El aprendizaje necesita 8 fotos conservadas y 8 descartadas con análisis visual. Comprueba que esté activo.":!ranking&&plan.text?
+          if(session?.done.size&&!results.length){
+            const complete=session.done.size>=take;
+            status.textContent=complete?"Sesión completada":"Sin más pendientes con estos filtros";
+            grid.append(h("div",{class:"st-session-end"},complete?btn("Otras "+num(take)+" fotos",fiveMinutes,"sf-primary"):null,
+              ctx.openBin?btn("Papelera local",ctx.openBin,"sf-ai"):null));
+          }else if(!results.length)grid.append(note(lens==="closed"?"Sin coincidencias. En Inicio abre Analizar texto y videos y activa Evaluar nitidez y posibles ojos cerrados.":
+            lens==="similarDrops"?(smart.personalize===false?"Activa el aprendizaje en Inicio → Personas importantes y aprendizaje.":"Sin parecidos cercanos con tus descartes manuales en este filtro."):
+            lens==="papers"&&(prefs.documents||prefs.hideDocs)?"Tu filtro excluye documentos. Sigue activo.":lens==="personal"&&!smart.trained?"El aprendizaje necesita 8 fotos conservadas y 8 descartadas con análisis visual. Comprueba que esté activo.":!ranking&&plan.text?
             "Sin coincidencias de texto. Pulsa Enter para buscar con DigUp.":
             "Sin coincidencias. Prueba otra consulta o revisa los filtros activos."));
           else {
-            paint(limit);
+            paint(session?results.length:limit);
             if(windowed)windowed.restore(scroll);
           }
         }catch(err){status.textContent="Revisa los filtros";info.textContent=err.message;}
@@ -629,7 +683,7 @@ const SwipeStudio=(()=>{
       box.oninput=()=>change(true);box.onkeydown=e=>{if(e.key==="Enter"&&!connection){e.preventDefault();runSearch();}};
       for(const [key,el] of Object.entries(fields))if(key!=="order")el.oninput=()=>{manual.add(key);if(key==="kind"){others=[];lens="";}render();};
       function listAlbums(){
-        history.replaceChildren(...albums.map(a=>h("span",{},btn(a.name,()=>{manual.clear();take=0;box.value=a.query||"";caution.checked=a.caution??caution.checked;apply(clean(a.plan));if(a.visual)lookup();more.open=true;},"sf-ai"),
+        history.replaceChildren(...albums.map(a=>h("span",{},btn(a.name,()=>{manual.clear();if(!session)take=0;box.value=a.query||"";caution.checked=a.caution??caution.checked;apply(clean(a.plan));if(a.visual)lookup();more.open=true;},"sf-ai"),
           btn("×",async()=>{if(!confirm("¿Quitar el álbum inteligente «"+a.name+"»? Las fotos se conservan."))return;
             const rest=albums.filter(x=>x!==a);await save({albums:rest});albums=rest;listAlbums();},"sf-quiet"))));
       }
@@ -748,17 +802,7 @@ const SwipeStudio=(()=>{
         };
       }
       const tags=SwipeFilters.describe({...prefs,people:false},new Map(saved)).join(" · ");
-      if(take===25){
-        const end=deadline||=Date.now()+300000;
-        const tick=()=>{
-          if(!live()||!program.isConnected)return;
-          const left=Math.max(0,Math.ceil((end-Date.now())/1000));
-          program.textContent=left?"Sesión breve · "+Math.floor(left/60)+":"+String(left%60).padStart(2,"0"):"Cinco minutos completos · Puedes seguir a tu ritmo";
-          if(left)setTimeout(tick,1000);
-        };
-        setTimeout(tick,0);
-      }
-      panel("Sugerencias",h("section",{class:"st-tools"},
+      panel(session?"5 minutos":"Sugerencias",h("section",{class:"st-tools"},
         h("div",{class:"st-search"},icon("search"),box,visual,clearQuery),suggestion,
         chips,row(kind,remember,share),more,
         reviewPrefs,history,note("Solo pendientes · Protecciones activas"+(prefs.people?" · «Sin personas» requiere DigUp":"")+(tags?" · "+tags:"")),info,alert),
@@ -774,7 +818,7 @@ const SwipeStudio=(()=>{
         else screen.scrollTop=album.scroll;
       }
     }
-    return {hero,setup,open};
+    return {hero,setup,open,fiveMinutes};
   }
   return {parse,select,clean,controls,visualRank,intent,complex,combine,estimate,localTest,verifyRows};
 })();

@@ -2,9 +2,9 @@
  * Swipe Fotos — revisa resultados de Google Fotos uno por uno.
  *
  * Reglas de seguridad (no cambiar):
- *  - Esta extensión NUNCA pulsa el botón de borrar/papelera ni el de archivar.
- *  - Solo hace clic en casillas de selección (role="checkbox") de fotos
- *    que el usuario marcó, y solo después de que confirme.
+ *  - Solo una cola automática autorizada puede confirmar por sí sola
+ *    un traslado recuperable tras validar la selección. Nunca vacía la papelera.
+ *  - En revisión individual el usuario abre la papelera y confirma en Google Fotos.
  *  - Mientras la ventana de revisión está abierta, se bloquean los atajos
  *    de teclado de Google Fotos (por ejemplo "#" = borrar).
  */
@@ -153,7 +153,7 @@
     const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email || pageToken + currentSlot));
     const next = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, "0")).join("");
     if (next !== scope) {
-      scope = next;
+      scope = next;edited.clear();checkedRevision=-1;
       G = emptyGlobal();
       S = null;
       AI.res.clear(); AI.p.clear(); zs.clear();
@@ -194,18 +194,26 @@
   // Memoria global: tus decisiones valen para todas las búsquedas
   // =====================================================================
   const globalKey = () => storageKey("global");
+  let decisionRevision=0,checkedRevision=-1;
+  const edited=new Set();
+  const readDecisions=()=>hasChromeStorage?SwipeLibrary.decisions(scope):store.get(globalKey());
   // d: decisión por foto ('del'|'keep'|'arch'), t: cuándo, cat: categoría IA, why: 'dup'|'quality',
   // m: cuándo se marcó en Google Fotos, info: {date, s(búsqueda)}, searches: resumen por búsqueda
   const emptyGlobal = () => ({ d: {}, t: {}, cat: {}, why: {}, m: {}, info: {}, searches: {}, size: {} });
   let G = emptyGlobal();
   async function loadGlobal() {
-    const g = await store.get(globalKey());
-    if (g) G = { d: {}, t: {}, cat: {}, why: {}, m: {}, info: {}, searches: {}, size: {}, ...g };
+    const g = await readDecisions();
+    G = {...emptyGlobal(),...g};
+    checkedRevision=-1;
   }
   // Write decisions on every action. Do not wait on a debounce that can be lost on reload.
   let pendingWrite = null;
   function saveGlobal() {
-    const write = store.set(globalKey(), G);
+    const changes=[...edited];
+    const patch={[globalKey()]:G};
+    if(hasChromeStorage)for(const id of changes)patch[SwipeLibrary.decisionKey(scope,id)]=SwipeLibrary.photoDecision(G,id);
+    const write = hasChromeStorage?chrome.storage.local.set(patch):store.set(globalKey(),G);
+    edited.clear();
     pendingWrite = write;
     const done = () => { if (pendingWrite === write) pendingWrite = null; };
     write.then(done, () => {
@@ -223,27 +231,48 @@
   function extensionAlive(){
     try{return !hasChromeStorage||!!chrome.runtime.id;}catch{return false;}
   }
-  async function readyForSwipe(active){
+  async function readyForSwipe(active,id=null){
     if(!extensionAlive()){saveWarning();return false;}
     if(!hasChromeStorage)return true;
     try{
       if(pendingWrite)await pendingWrite;
-      const latest=await store.get(globalKey());
-      if(sw!==active||!["swipe","summary"].includes(mode)||!current())return false;
+      if(id&&checkedRevision===decisionRevision){
+        const key=SwipeLibrary.decisionKey(scope,id);
+        const state=await chrome.storage.local.get([key,protectedKey(id)]);
+        if(state[protectedKey(id)]||state[key]&&(state[key].d||undefined)!==G.d[id]){
+          saveWarning("Una decisión o protección cambió. Vuelve a abrir la revisión.");return false;
+        }
+        if(checkedRevision===decisionRevision)return sw===active&&mode==="swipe"&&current();
+      }
+      const before=decisionRevision;
+      const latest=await readDecisions();
+      if(id&&(await chrome.storage.local.get(protectedKey(id)))[protectedKey(id)]){
+        saveWarning("Esta foto está protegida. Vuelve a abrir la revisión.");return false;
+      }
+      if(before!==decisionRevision||sw!==active||!["swipe","summary"].includes(mode)||!current())return false;
       const persisted=latest?.d||{};
       if([...new Set([...Object.keys(persisted),...Object.keys(G.d)])].some(id=>!locked.has(id)&&persisted[id]!==G.d[id])){
         saveWarning("Otra pestaña cambió tus decisiones. Recarga para verlas. La revisión está en pausa.");
         return false;
       }
-      return true;
+      checkedRevision=before;return true;
     }catch{saveWarning();return false;}
   }
   // Roll back only the current swipe if storage rejects the write.
   async function persistSwipe(id,change){
     const before=["d","t","why","m","cat","info"].map(k=>[G[k],G[k][id]]);
     change();
-    try{await saveGlobal();root?.querySelector(".sf-save-alert")?.remove();return true;}
-    catch{
+    try{
+      if(hasChromeStorage){
+        // The per-item write is durable even if Chrome closes immediately.
+        const write=store.set(SwipeLibrary.decisionKey(scope,id),SwipeLibrary.photoDecision(G,id));
+        pendingWrite=write;
+        try{await write;}finally{if(pendingWrite===write)pendingWrite=null;}
+        edited.delete(id);
+      }else await saveGlobal();
+      root?.querySelector(".sf-save-alert")?.remove();return true;
+    }catch{
+      edited.delete(id);saveWarning();
       for(const [map,v] of before)if(v===undefined)delete map[id];else map[id]=v;
       return false;
     }
@@ -258,7 +287,7 @@
   const discardIds=choices=>[...choices].filter(([,v])=>v==="del").map(([id])=>id);
   function setDec(id, kind, why) {
     if (locked.has(id) && kind !== "keep") return;
-    G.d[id] = kind;
+    edited.add(id);G.d[id] = kind;
     G.t[id] = Date.now();
     if (why) G.why[id] = why; else delete G.why[id];
     const r = AI.res.get(id);
@@ -270,7 +299,7 @@
   }
   function clearDec(id) {
     if (locked.has(id)) return;
-    delete G.d[id]; delete G.t[id]; delete G.why[id]; delete G.m[id];
+    edited.add(id);delete G.d[id]; delete G.t[id]; delete G.why[id]; delete G.m[id];
   }
 
   // =====================================================================
@@ -575,9 +604,10 @@
   // Bloquea atajos de Google Fotos mientras la revisión está abierta.
   window.addEventListener("keydown", (e) => {
     if (!root) return;
-    if(root.querySelector("dialog.st-advice[open]")){
+    const dialog=root.querySelector("dialog.st-advice[open],dialog.sd-warning[open]");
+    if(dialog){
       e.stopImmediatePropagation();
-      if(e.key==="Escape"){e.preventDefault();root.querySelector("dialog.st-advice[open]").close();}
+      if(e.key==="Escape"){e.preventDefault();dialog.close();}
       return;
     }
     if(["center","digup"].includes(mode)&&typeof SwipeFlow!=="undefined"&&SwipeFlow.quickLook(root,e,h,sizedUrl)){
@@ -794,7 +824,15 @@
         }
         missing.delete(id);
         seen.add(id);
-        items.push({ id, thumb, video: isVideo(a), date: tileDate(a), groupedTile:pendingLabel(a)?undefined:!singleAsset(a), idx: items.length });
+        const row={id,thumb,video:isVideo(a),date:tileDate(a),groupedTile:pendingLabel(a)?undefined:!singleAsset(a),idx:items.length};
+        if(streaming&&!streaming.trash){
+          const rect=a.getBoundingClientRect();
+          const top=scroller===document.scrollingElement?0:scroller.getBoundingClientRect().top;
+          row.position={time:Date.now(),width:scroller.clientWidth,extent:scroller.scrollHeight,
+            slot:location.pathname.match(/^(\/u\/\d+)/)?.[1]||"",y:scroller.scrollTop+rect.top-top+rect.height/2};
+          row.favorite=/\b(?:favorit[ao]|favorite)\b/i.test(a.getAttribute("aria-label")||"");
+        }
+        items.push(row);
       }
       update(items.length+(streaming?missing.size:0));
       return waiting;
@@ -1307,14 +1345,14 @@
   // A search deck never replaces the Google Photos page session or its selection history.
   let subset = null;
   const deck = () => subset || S;
-  function reviewSubset(rows,label,refresh,more=null){
+  function reviewSubset(rows,label,refresh,more=null,sessionClock=null){
     if(!current()||subset||!rows.length)return;
     const screen=root.querySelector(".sf-summary");
     const items=rows.filter(i=>i.preview||i.thumb).map(i=>({...i,thumb:i.preview || i.thumb}));
     if(!items.length)return;
     const groups=new Map();
     for(const g of SwipeLibrary.duplicates(items))for(const i of g)groups.set(i.id,g);
-    subset={items,label,history:[],groups,prior:0,screen,refresh,more,mode,scroll:screen.scrollTop};
+    subset={items,label,history:[],groups,prior:0,screen,refresh,more,sessionClock,mode,scroll:screen.scrollTop};
     showSwipe();
   }
   function deckScreen(){
@@ -1417,7 +1455,7 @@
     arch.title=archiveHelp;
     root.append(
       h("div",{class:"sf-swipe-nav"},btn(subset?"← Volver a resultados":"← Volver",backFromSwipe,"sf-ai"),
-        h("strong",{},deck().label),h("div",{class:"sf-actions"},sw.sugBtn,
+        subset?.sessionClock?subset.sessionClock():h("strong",{},deck().label),h("div",{class:"sf-actions"},sw.sugBtn,
           !subset && AI.res.size && AI.prompts ? btn("Ver sugerencias", showAiOverview, "sf-ai") : null,
           iconBtn("review","Ver resumen",showSummary),iconBtn("x","Cerrar",closeOverlay,"sf-quiet"))),
       h("div", { class: "sf-top" }, sw.counter, h("div", { class: "sf-bar" }, sw.bar), sw.meta),
@@ -1476,6 +1514,38 @@
     sw.preload = deck().items.slice(i + 1, i + 4).map((n) => { const p = new Image(); p.src = sizedUrl(n.thumb, size); return p; });
   }
 
+  function confirmLastCopy(group,id){
+    return new Promise(resolve=>{
+      const heading=h("h3",{},"¿Eliminar la última copia?");
+      const message=h("p",{},"Las demás ya están en la papelera local. Esta decisión tampoco modifica Google Fotos.");
+      const cancel=btn("Cancelar",()=>finish(),"sf-quiet");
+      const proceed=btn("Eliminar igualmente",()=>finish("del"),"sf-trash sd-proceed");
+      const inspect=btn("Revisar grupo",()=>{
+        const list=h("div",{class:"sd-scroll"},h("div",{class:"sd-set"},group.map(it=>
+          h("div",{class:"sf-cell sf-st-"+(it.id===id?"none":"del")},
+            h("img",{src:it.preview||it.thumb,alt:it.date||"Foto",loading:"lazy"}),
+            h("span",{class:"sf-state"},it.id===id?"Actual":"En papelera local")))));
+        message.textContent="Puedes conservar la foto actual o volver al swipe y deshacer tu última decisión.";
+        actions.before(list);
+        const keep=btn("Conservar esta",()=>finish("keep"),"sf-keep");
+        actions.replaceChildren(cancel,keep,proceed);
+        keep.focus();
+      },"sf-primary sd-inspect");
+      const actions=h("div",{class:"sf-row"},cancel,inspect,proceed);
+      const dialog=h("dialog",{class:"sd-warning sd-inspecting","aria-label":heading.textContent},heading,message,actions);
+      function finish(value){
+        dialog.onclose=null;
+        dialog.close();
+        dialog.remove();
+        resolve(value);
+      }
+      dialog.onclose=()=>finish();
+      root.append(dialog);
+      dialog.showModal();
+      inspect.focus();
+    });
+  }
+
   async function decide(kind) {
     if (mode !== "swipe" || closeShare || sw.busy || !sameAccount() || location.href !== sessionUrl) return;
     const i = nextUndecided();
@@ -1483,18 +1553,21 @@
     const current = sw;
     current.busy = true;
     const id = deck().items[i].id;
-    if(subset && kind==="del" && subset.groups.get(id)?.every(i=>i.id===id||dec(i.id)==="del")){
-      current.busy=false;
+    const group=subset?.groups.get(id);
+    if(kind==="del"&&group?.every(it=>it.id===id||dec(it.id)==="del")){
       renderCurrent();
-      current.hint.textContent="Conserva una copia del grupo o deshaz la decisión anterior.";
-      return;
+      kind=await confirmLastCopy(group,id);
+      if(!["del","keep"].includes(kind)||current!==sw||mode!=="swipe"||current.item?.id!==id){
+        current.busy=false;
+        return;
+      }
     }
     if(kind==="del"&&!await allowDiscard([id])){
       current.busy=false;
       if(sw===current&&mode==="swipe")renderCurrent();
       return;
     }
-    if(!await readyForSwipe(current)||sw!==current||current.item?.id!==id||dec(id)||mode!=="swipe"){
+    if(!await readyForSwipe(current,id)||sw!==current||current.item?.id!==id||dec(id)||mode!=="swipe"){
       current.busy=false;return;
     }
     const saved=await persistSwipe(id,()=>{
@@ -1522,7 +1595,7 @@
     if(!id||locked.has(id)||!extensionAlive()){if(!extensionAlive())saveWarning();return;}
     if(active)active.busy=true;
     try{
-      if(!await readyForSwipe(active)||!await persistSwipe(id,()=>clearDec(id))||deck()!==list)return;
+      if(!await readyForSwipe(active,id)||!await persistSwipe(id,()=>clearDec(id))||deck()!==list)return;
       list.history.pop();
       if(!subset)saveState()?.catch(()=>saveWarning());
     }finally{if(active)active.busy=false;}
@@ -1591,7 +1664,7 @@
     };
     stopSelection=back;
     const dates=new Map(rows.map(it=>[it,SwipeInsights.stamp(it.date)??SwipeSync.dates(it.date)]));
-    SwipeBatch.preview({h,btn,icon,screen,rows,label,kind,valid,back,history:options.history,autoAvailable:options.autoAvailable,groups:options.groups,dateOf:it=>dates.get(it),refreshTrash:()=>{stopSelection=null;return syncOptions(true);},
+    SwipeBatch.preview({h,btn,icon,screen,rows,label,kind,valid,back,history:options.history,autoAvailable:options.autoAvailable,approvals:options.approvals,groups:options.groups,dateOf:it=>dates.get(it),refreshTrash:()=>{stopSelection=null;return syncOptions(true);},
       check:async created=>{
         const result=await tell("batchStatus",{created});
         if(result?.index)changed=true;
@@ -1602,7 +1675,12 @@
         try{
           if(pendingWrite)await pendingWrite;
           if(!valid())throw Error("Cambió la página o la cuenta.");
-          if(kind==="del"&&!await allowDiscard([...part.map(it=>it.id),...(queue||[]).flatMap(p=>p.ids)]))
+          const requested=[...part.map(it=>it.id),...(queue||[]).flatMap(p=>p.ids)];
+          const selected=new Set(requested);
+          const approvals=options.approvals?.map(([key,ids])=>[key,ids.filter(id=>selected.has(id))]).filter(([,ids])=>ids.length);
+          if(approvals&&!SwipeGroups.approved(await SwipeGroups.important(scope),requested,approvals))
+            throw Error("Cambiaron las personas importantes. Vuelve a abrir la papelera.");
+          if(kind==="del"&&!await allowDiscard(requested))
             throw Error("Lote cancelado. Revisa las personas importantes.");
           if(!valid())throw Error("Cambió la página o la cuenta.");
           if(!saved&&options.save){await options.save();saved=true;}
@@ -1611,7 +1689,7 @@
           if(!valid())throw Error("Cambió la página o la cuenta.");
           const criteria=automatic?JSON.stringify(await SwipeFilters.recall(scope)):undefined;
           if(automatic&&(!options.autoAvailable||!valid()||JSON.stringify(JSON.parse(criteria).groups.slice().sort())!==JSON.stringify(options.rules.groups.slice().sort())))throw Error("Actualiza la papelera local.");
-          const result=await tell("batch",{ids,area,kind,automatic,criteria,includeOld:!!options.includeOld,...(queue?{queue}:{})});
+          const result=await tell("batch",{ids,area,kind,automatic,criteria,approvals,includeOld:!!options.includeOld,...(queue?{queue}:{})});
           if(result?.pending)throw Error("Hay fotos por verificar. Sincroniza antes de repetir el lote.");
           if(result?.busy)throw Error("Ya hay un lote abierto. Termínalo y cierra su pestaña antes de iniciar otro.");
           if(!result?.created)
@@ -1623,28 +1701,52 @@
     root.focus();
   }
 
-  async function verifyBatch(ids,kind,area,includeOld,perTile=false,automatic=null){
+  async function verifyBatch(ids,kind,area,includeOld,perTile=false,ticket=null,cache=null){
     const pre=SwipeLibrary.prefix(scope);
     const keys=ids.flatMap(id=>[protectedKey(id),pre+id]);
-    const data=await chrome.storage.local.get([...keys,globalKey()]);
-    const state=data[globalKey()];
+    // Only per-tile checks may reuse the batch's decision snapshot. Always
+    // fetch this tile's media record and lock. Every boundary reads from disk.
+    const key=globalKey(),revision=decisionRevision;
+    const reuse=perTile&&cache?.key===key&&cache.revision===revision;
+    const data=await chrome.storage.local.get(reuse?keys:[...keys,key]);
+    const state=reuse?cache.state:await SwipeLibrary.decisions(scope,cache?.ids||ids,data[key]);
+    if(cache){
+      if(key!==globalKey()||revision!==decisionRevision)
+        throw Error("Las decisiones cambiaron durante la comprobación. Revisa el lote.");
+      if(!reuse){
+        // A change can also affect a photo already selected in this batch.
+        if(cache.ids.some(id=>state?.d?.[id]!==kind||(!includeOld&&state.m?.[id])))
+          throw Error("Cambiaron las decisiones del lote. Revisa la selección.");
+        Object.assign(cache,{key,revision,state:{d:state.d,m:state.m}});
+      }
+    }
     // Per-tile checks always re-read the actual lock. Group updates publish new
     // locks atomically. Re-evaluate full rules at batch boundaries only.
     const rules=perTile?null:await store.get(storageKey("exclusions"));
     const protectedBy=rules&&await SwipeInsights.exclusions(scope,rules);
-    if(automatic){
+    const single=ticket?.task==="individual"&&ticket.individual&&(!ticket.automatic||ticket.bulk)&&kind==="del"&&
+      !includeOld&&ids.length===1&&ids[0]===ticket.ids[0]&&location.pathname===ticket.slot+"/photo/"+ids[0];
+    if(single||ticket?.automatic||ticket?.approvals){
+      if(!SwipeGroups.approved(await SwipeGroups.important(scope),ids,single&&!ticket.bulk?[]:ticket.approvals))
+        throw Error("Cambiaron las personas importantes. Revisa la selección.");
+    }
+    if(ticket?.automatic){
       const prefs=await SwipeFilters.recall(scope);
-      if(!prefs.documents&&!prefs.hideDocs||JSON.stringify(prefs)!==automatic.criteria)
+      if(!ticket.bulk&&!prefs.documents&&!prefs.hideDocs||JSON.stringify(prefs)!==ticket.criteria)
         throw Error("Cambiaron los filtros. Abre de nuevo la papelera.");
-      const selected=new Set(ids);
-      const groups=await SwipeGroups.list(scope);
-      for(const [,g] of await SwipeGroups.important(scope)){
-        if(!g?.ids?.length||g.ids.some(id=>selected.has(id)))throw Error("Revisa las personas importantes.");
-      }
-      for(const [key,mode] of prefs.groups){
-        const g=groups.find(([k])=>k===key)?.[1];
-        const members=new Set(g?.ids);
-        if(!members.size||ids.some(id=>members.has(id)!==(mode==="in")))throw Error("Cambió un grupo de tus filtros.");
+      // Re-read the active groups on each click, without listing the entire index.
+      const groupRules=[...(prefs.groups||[]),...(ticket.localGroups||[])];
+      const selectedKeys=groupRules.map(([k])=>k);
+      if(selectedKeys.some(k=>typeof k!=="string"||!k.startsWith(SwipeGroups.prefix(scope))))
+        throw Error("Cambió la cuenta de tus filtros.");
+      const groups=selectedKeys.length?await chrome.storage.local.get(selectedKeys):{};
+      for(const [key,mode] of groupRules){
+        const list=groups[key]?.ids;
+        if(!Array.isArray(list)||!list.length||!["in","out"].includes(mode))
+          throw Error("Falta un grupo de tus filtros.");
+        const members=ids.length>1?new Set(list):null;
+        if(ids.some(id=>(members?members.has(id):list.includes(id))!==(mode==="in")))
+          throw Error("Cambió un grupo de tus filtros.");
       }
       for(const id of ids){
         const it=data[pre+id];
@@ -1654,7 +1756,8 @@
     }
     for(const id of ids){
       const it=data[pre+id];
-      if(!it||it.refreshPreview||kind==="del"&&it.changedMedia||it.groupedTile&&it.tileLabelChecked||it.unavailable||it.location==="trash"||data[protectedKey(id)]||locked.has(id)||protectedBy?.matches({...it,id})||
+      const grouped=it?.groupedTile&&it.tileLabelChecked;
+      if(!it||it.refreshPreview||kind==="del"&&it.changedMedia||(single?(!grouped||!it.preview):grouped)||it.unavailable||it.location==="trash"||data[protectedKey(id)]||locked.has(id)||protectedBy?.matches({...it,id})||
          state?.d?.[id]!==kind||(!includeOld&&state.m?.[id])||
          (it.location==="archive"?"archive":"photos")!==area)
         throw Error("Hay fotos protegidas, movidas o con decisiones nuevas. Actualiza el resumen antes de continuar.");
@@ -1663,6 +1766,234 @@
 
   // Only a fresh tab with a single-use ticket can prepare an across-month batch.
   let watchingQueue=false;
+  // A grouped grid checkbox is never clicked. Open only the saved photo URL.
+  // Google owns the final confirmation. Only a positive trash ID can advance.
+  async function reviewIndividual(ticket){
+    const {scope:owner,created,index,total,ids,slot:prefix}=ticket;
+    if(!ticket.individual||!!ticket.automatic!==!!ticket.bulk||ticket.kind!=="del"||ids.length!==1||ticket.includeOld)return;
+    const target=prefix+"/photo/"+ids[0];
+    const title=h("strong",{},"Revisión individual · "+(index+1)+" de "+total);
+    const status=h("span",{role:"status"},"Comprobando la foto…");
+    const action=(name,fn,cls="")=>h("button",{type:"button",class:"sf-btn "+cls,onclick:e=>{
+      if(e.isTrusted&&!busy)run(fn);
+    }},name);
+    const trash=action("Eliminar esta foto",prepare,"sf-single-trash");
+    const check=action("Verificar y seguir",verify,"sf-next");
+    const skip=action("Saltar",omit);
+    const close=action("Cerrar",async()=>{
+      if(!await tell("closeBatch",{created}))status.textContent="Cierra esta pestaña para salir.";
+    });
+    const controls=[trash,check,skip,close];
+    const notice=h("div",{class:"sf-queue-notice sf-individual"},title,status,
+      h("div",{class:"sf-individual-actions"},controls));
+    let busy=false,ready=false,finished=false,validated=false;
+    watchingQueue=true;launcher.remove();document.body.append(notice);
+    const same=()=>notice.isConnected&&extensionAlive()&&!!account&&sameAccount()&&scope===owner&&accountPath()===prefix;
+    const guard=()=>{
+      if(!same()||!current()||location.pathname!==target||location.search||location.hash)
+        throw Error("Cambió la foto o la cuenta. Cierra la pestaña y vuelve a la papelera local.");
+    };
+    const dialogs=()=>[...document.querySelectorAll('[role=dialog],[role=alertdialog],dialog[open]')].filter(isVisible);
+    const label=el=>(el.getAttribute("aria-label")||el.getAttribute("data-tooltip")||el.innerText||"").trim();
+    const move=/^(?:mover a la papelera|move to (?:trash|bin))$/i;
+    const stack=/pila de fotos|apilad|bloque de fotos|ráfaga|secuencia|stack|burst|(?:[2-9]|\d{2,})\s+(?:elementos|fotos|archivos|items|photos|files)\b/i;
+    function toolbar(){
+      if(document.hidden||dialogs().length||selectionCount()||document.querySelector('[role=checkbox][aria-checked=true]'))return null;
+      const buttons=[...document.querySelectorAll("button,[role=button]")].filter(el=>
+        !el.closest(".sf-queue-notice,.sf-root,dialog,[role=dialog],[role=menu]")&&isVisible(el)&&
+        !el.disabled&&el.getAttribute("aria-disabled")!=="true");
+      if(buttons.some(el=>stack.test(label(el))))return null;
+      const actions=buttons.filter(el=>move.test(label(el))&&el.getBoundingClientRect().top<160);
+      return actions.length===1?actions[0]:null;
+    }
+    async function validate(){
+      guard();
+      await verifyBatch(ids,"del",ticket.area,false,false,ticket);
+      guard();
+    }
+    async function run(fn){
+      busy=true;controls.forEach(b=>b.disabled=true);
+      try{await fn();}
+      catch(e){status.textContent=e.message||"Reintenta desde la papelera local.";notice.classList.add("sf-paused");}
+      finally{
+        busy=false;controls.forEach(b=>b.disabled=false);
+        trash.hidden=finished||!validated;
+        skip.hidden=finished;
+        if(ready)trash.textContent="Reintentar";
+        trash.classList.toggle("sf-single-trash",!ready);
+        check.hidden=finished||!ready;
+      }
+    }
+    // The single-photo viewer can switch to a different URL after confirmation.
+    // Never infer success from that switch. Wait through Undo before a read-only check.
+    let timer=null,confirmedAt=0,observed=false;
+    const stopWatch=()=>{clearInterval(timer);timer=null;confirmedAt=0;observed=false;};
+    const notifications=()=>[...document.querySelectorAll('[role=status],[role=alert]')]
+      .filter(el=>!el.closest(".sf-queue-notice,.sf-root")&&isVisible(el)).map(el=>el.innerText.trim());
+    const undoVisible=()=>notifications().some(s=>/\b(?:deshacer|undo)\b/i.test(s));
+    function wrongCount(counts){
+      if(!counts.some(n=>n!==1))return false;
+      stopWatch();finished=true;notice.classList.add("sf-paused");
+      trash.hidden=check.hidden=skip.hidden=true;
+      status.textContent="Google indica otra cantidad. Pulsa Deshacer en Google Fotos y sincroniza la papelera.";
+      return true;
+    }
+    document.addEventListener("click",e=>{
+      if(ticket.bulk||!ready||finished||!notice.isConnected||!e.isTrusted)return;
+      const button=e.target.closest?.('button,[role=button]');
+      if(!button||notice.contains(button))return;
+      if(/^(deshacer|undo)$/i.test(label(button))){
+        stopWatch();status.textContent="Acción deshecha. Puedes saltar esta foto o volver a la papelera local.";return;
+      }
+      if(!move.test(label(button))||!button.closest('[role=dialog],[role=alertdialog],dialog')||
+         !same()||location.pathname!==target)return;
+      stopWatch();confirmedAt=Date.now();
+      timer=setInterval(()=>{
+        const elapsed=Date.now()-confirmedAt;
+        if(!notice.isConnected||!extensionAlive()||elapsed>30000){stopWatch();return;}
+        const counts=notifications().map(SwipeBatch.movedCount).filter(n=>n!==null);
+        if(wrongCount(counts))return;
+        if(counts.includes(1)){
+          observed=true;status.textContent="Traslado detectado. Verificaremos la foto al terminar Deshacer.";
+        }
+        if(observed&&elapsed>3500&&!busy&&same()&&!document.hidden&&!undoVisible()&&!dialogs().length){
+          stopWatch();run(verify);
+        }
+      },350);
+    },true);
+    // The grid cannot establish that a stack represents one photo. The viewer
+    // must independently identify a single recoverable move before we confirm.
+    async function automaticPhoto(){
+      let stopped=false;
+      const stop=btn("Detener",()=>{stopped=true;});
+      notice.lastChild.replaceChildren(stop);
+      title.textContent="Revisadas "+(ticket.moved+ticket.omitted)+" de "+ticket.queueSize+" · "+ticket.moved+" en papelera";
+      status.textContent="Comprobando una foto agrupada…";
+      const interrupt=e=>{if(e.isTrusted)stopped=true;};
+      document.addEventListener("click",interrupt,true);
+      document.addEventListener("keydown",interrupt,true);
+      function active(){
+        if(stopped||!same()||document.hidden)throw Error("Cola en pausa. Revisa la pestaña y vuelve a la papelera local.");
+      }
+      const hasSelection=()=>selectionCount()||document.querySelector('[role=checkbox][aria-checked=true]');
+      function confirmButton(box){
+        if(!box||!isVisible(box)||hasSelection()||!SwipeBatch.singleDialog(box.innerText))return null;
+        const actions=[...box.querySelectorAll('button,[role=button]')].filter(isVisible);
+        const targets=actions.filter(b=>move.test(label(b))&&!b.disabled&&b.getAttribute("aria-disabled")!=="true");
+        if(actions.some(b=>!move.test(label(b))&&!/^(?:cancelar|cancel|cerrar|close)$/i.test(label(b))))return null;
+        return targets.length===1?targets[0]:null;
+      }
+      async function defer(){
+        active();guard();
+        const result=await tell("skipIndividual",{created,index});
+        if(!result)throw Error("No se pudo dejar la foto pendiente.");
+        if(result.navigate)return location.replace(result.navigate);
+        finished=true;
+        title.textContent="Cola terminada";
+        status.textContent=ticket.moved+" en papelera · "+(ticket.omitted+1)+" pendientes";
+      }
+      try{
+        active();await validate();
+        let button=null;
+        for(let i=0;i<12;i++){
+          await sleep(250);active();guard();
+          if((button=toolbar()))break;
+        }
+        if(!button||undoVisible())return await defer();
+        await sleep(400);await validate();active();
+        if(toolbar()!==button||undoVisible())return await defer();
+        button.click();
+        let box=null;
+        for(let i=0;i<12;i++){
+          await sleep(200);active();guard();
+          const list=dialogs();
+          if(list.length===1){box=list[0];break;}
+        }
+        if(!box)return await defer();
+        const text=box.innerText;
+        await sleep(650);active();guard();
+        const action=confirmButton(box);
+        const stable=()=>dialogs().length===1&&dialogs()[0]===box&&box.innerText===text&&
+          !!action&&confirmButton(box)===action&&!undoVisible()&&
+          !notifications().some(t=>SwipeBatch.movedCount(t)!==null);
+        if(!stable())return await defer();
+        await validate();active();
+        if(!stable())return await defer();
+        if(!await tell("batchState",{created,index,state:"ready"}))throw Error("La cola caducó.");
+        ready=true;
+        await validate();active();
+        if(!stable())return await defer();
+        action.click();
+        status.textContent="Comprobando el traslado…";
+        // A toast is never the receipt for a detail page. Even if it says one,
+        // require the exact ID in the trash. Do not race Undo or a second move.
+        for(let i=0;i<100;i++){
+          await sleep(300);active();
+          const counts=notifications().map(SwipeBatch.movedCount).filter(n=>n!==null);
+          if(counts.some(n=>n!==1)){
+            const receipts=[...document.querySelectorAll("[role=status]")].filter(el=>
+              isVisible(el)&&SwipeBatch.movedCount(el.innerText)===counts.find(n=>n!==1));
+            const undo=receipts.length===1?[...receipts[0].querySelectorAll("button,[role=button]")].filter(el=>
+              isVisible(el)&&/^(?:deshacer|undo)$/i.test(label(el))):[];
+            if(undo.length===1)undo[0].click();
+            throw Error(undo.length===1?"Cantidad inesperada. Se solicitó Deshacer. Comprueba la restauración.":"Cantidad inesperada. Pulsa Deshacer en Google Fotos.");
+          }
+          if(i>=11&&!undoVisible()&&!dialogs().length)return await verify();
+        }
+        throw Error("No se pudo confirmar el traslado. Sincroniza antes de reintentar.");
+      }catch(e){
+        stopWatch();
+        await tell("batchState",{created,index,state:"failed"}).catch(()=>{});
+        throw e;
+      }finally{
+        document.removeEventListener("click",interrupt,true);
+        document.removeEventListener("keydown",interrupt,true);
+        notice.lastChild.replaceChildren(close);
+      }
+    }
+    async function prepare(){
+      await validate();
+      if(dialogs().length||undoVisible())throw Error("Espera a que termine la acción de Google antes de seguir.");
+      if(!ready){
+        if(!await tell("batchState",{created,index,state:"ready"}))throw Error("La revisión caducó. Vuelve a la papelera local.");
+        ready=true;
+      }
+      await validate();
+      const button=toolbar();
+      status.textContent=button?"Confirma en Google solo si se elimina esta foto. Luego pulsa Verificar y seguir.":
+        "Elige solo esta foto en Google Fotos y usa su papelera. Si solo ofrece borrar la pila, cancela y salta.";
+      if(button)button.click();
+    }
+    async function omit(){
+      guard();
+      if(dialogs().length||undoVisible())throw Error("Cancela primero el diálogo o espera a que termine Deshacer.");
+      stopWatch();
+      const result=await tell("skipIndividual",{created,index});
+      if(!result)throw Error("No se pudo saltar la foto. Vuelve a la papelera local.");
+      if(result.navigate)return location.replace(result.navigate);
+      finished=true;title.textContent="Revisión terminada";
+      status.textContent=(ticket.moved||0)+" confirmadas · "+((ticket.omitted||0)+1)+" sin confirmar";
+    }
+    async function verify(){
+      if(!ready||!same()||dialogs().length)throw Error("Cierra el diálogo y comprueba la cuenta antes de verificar.");
+      if(wrongCount(notifications().map(SwipeBatch.movedCount).filter(n=>n!==null)))return;
+      if(undoVisible())throw Error("Espera a que termine Deshacer antes de verificar.");
+      stopWatch();
+      const path=await tell("checkTrash",{created,index});
+      if(path!==prefix+"/trash"||!same())throw Error("No se pudo verificar. Sincroniza la papelera.");
+      location.replace(path);
+    }
+    await run(async()=>{
+      for(let n=0;n<60&&!identity();n++)await sleep(250);
+      await selectAccount();
+      guard();await loadProtected();
+      if(ticket.bulk)return automaticPhoto();
+      await validate();validated=true;
+      status.textContent="Confirma solo esta foto. Si Google propone borrar toda la pila, cancela.";
+    });
+  }
+
+
   // A missing toast is not a receipt. A single-use ticket rechecks the actual
   // trash grid, without selecting anything or inferring success from absence.
   async function checkTrashGrid(ticket){
@@ -1679,7 +2010,7 @@
       if(!active())throw Error("Se interrumpió la verificación.");
       const missing=new Set(ids),scroller=getScroller();
       scrollTo(scroller,0);
-      for(let end=0,steps=0;active()&&missing.size&&end<9&&steps<600;steps++){
+      for(let end=0,steps=0;active()&&missing.size&&end<9&&steps<(ticket.individual?50:600);steps++){
         await sleep(steps===0?600:300);
         const tiles=visibleTiles();
         for(const tile of tiles)missing.delete(photoId(tile));
@@ -1690,12 +2021,22 @@
         scrollTo(scroller,top+scroller.clientHeight*.76);
         end=scroller.scrollTop<=top+1?end+1:0;
       }
+      if(active()&&missing.size&&ticket.individual&&ticket.bulk&&ids.length===1){
+        const result=await tell("skipIndividual",{created,index});
+        if(!active())throw Error("Se interrumpió la verificación.");
+        if(result?.navigate)return location.replace(result.navigate);
+        if(result?.finished){
+          root.replaceChildren();panel(h("h2",{},"Cola terminada"),h("p",{},ticket.moved+" en papelera · "+(ticket.omitted+1)+" pendientes"),
+            btn("Cerrar",()=>tell("closeBatch",{created})));return;
+        }
+      }
       if(!active()||missing.size)throw Error("Faltan "+missing.size+" por comprobar. Sincroniza antes de repetir.");
       await SwipeSync.record(scope,ids.map(id=>({id})),"trash",{run:crypto.randomUUID(),trash:0});
       if(!active())throw Error("Se interrumpió la verificación.");
       const result=await tell("batchAdvance",{created,index,count:ids.length});
       if(!result||!active())throw Error("Revisa el historial antes de continuar.");
       if(result.navigate)return location.replace(result.navigate);
+      status.textContent=queueResult(ticket);
       root.replaceChildren();panel(h("h2",{},"Cola terminada"),status,btn("Cerrar",()=>tell("closeBatch",{created})));
     }catch(e){
       await tell("batchState",{index,created,state:"failed"}).catch(()=>{});
@@ -1707,7 +2048,7 @@
     const ctrl=new AbortController();
     const text=h("span",{role:"status"},ids.length+" seleccionadas · Pulsa la papelera y confirma");
     const cancel=btn("Detener",()=>ctrl.abort(),"sf-quiet");
-    const heading=h("strong",{},total>1?"Lote "+(index+1)+" de "+total:"Swipe Fotos");
+    const heading=h("strong",{},ticket.bulk?"Papelera":total>1?"Lote "+(index+1)+" de "+total:"Swipe Fotos");
     const notice=h("div",{class:"sf-queue-notice"},heading,text,cancel);
     const valid=()=>extensionAlive()&&current()&&ticket.scope===scope&&!root&&notice.isConnected;
     const exit=()=>{watchingQueue=false;notice.remove();};
@@ -1732,7 +2073,7 @@
       if(!result||!valid())throw Error("Se actualizó el índice. Revisa el panel antes de continuar.");
       if(result.finished){
         heading.textContent=total>1?"Cola terminada":"Lote terminado";
-        text.textContent=ticket.omitted?"Papelera actualizada · "+ticket.omitted+" en bloque o sin localizar":"Papelera actualizada";
+        text.textContent=queueResult(ticket);
         cancel.replaceWith(btn("Cerrar",closeTab,"sf-primary"));
         watchingQueue=false;
         return;
@@ -1753,6 +2094,11 @@
       await tell("batchState",{index,created,state:"failed"}).catch(()=>{});
     }
   }
+  function queueResult(ticket){
+    const moved=(ticket.moved||0)+ticket.ids.length;
+    return moved.toLocaleString("es-CO")+" en la papelera de Google Fotos"+
+      (ticket.omitted?" · "+ticket.omitted+(ticket.omitted===1?" pendiente":" pendientes"):"");
+  }
   function batchMeter(ticket,stop){
     let total=ticket.ids.length;const remove=ticket.kind==="del";
     const caption=h("span",{},"localizadas"),number=h("b",{},"0");
@@ -1763,15 +2109,35 @@
     const phase=h("span",{class:"sf-meter-phase"},"Paso 1 de 2");
     const button=btn(["Detener",h("kbd",{},"Esc")],stop,"sf-meter-stop");
     button.setAttribute("aria-label","Detener (Esc)");
+    const badge=remove&&ticket.total>1&&ticket.queueSize?
+      ticket.moved.toLocaleString("es-CO")+" de "+ticket.queueSize.toLocaleString("es-CO")+" en papelera":
+      remove?"Para eliminar":"Para archivar";
+    const overall=remove&&ticket.total>1&&ticket.queueSize>0;
+    const progress=h("progress",{class:"sf-batch-progress",max:ticket.queueSize||1,value:ticket.moved||0,"aria-label":"Traslados confirmados"});
+    const remaining=h("small",{class:"sf-queue-remaining"});
+    const details=h("details",{class:"sf-meter-details"},h("summary",{},"Detalles del lote"));
     const card=panel(
       h("div",{class:"sf-meter-header"},
-        h("strong",{},h("span",{},icon("all")),ticket.total>1?"Lote "+(ticket.index+1)+" de "+ticket.total:"Lote de "+total+(total===1?" foto":" fotos")),
-        h("span",{},icon(remove?"bin":"archive"),remove?"Para eliminar":"Para archivar")),
+        h("strong",{},h("span",{},icon("all")),ticket.bulk?"Papelera":ticket.total>1?"Lote "+(ticket.index+1)+" de "+ticket.total:"Lote de "+total+(total===1?" foto":" fotos")),
+        h("span",{},icon(remove?"bin":"archive"),badge)),
       ring,phase,title,status,
-      h("div",{class:"sf-meter-foot"},h("span",{},"Mantén esta pestaña visible.",h("br"),ticket.automatic?"Traslado automático activado.":"Tú confirmas en Google Fotos."),button));
+      h("div",{class:"sf-meter-foot"},h("span",{},"Mantén esta pestaña visible.",h("br"),ticket.automatic?"Traslado automático.":"Tú confirmas en Google Fotos."),button));
     card.classList.add("sf-meter");
+    if(overall){
+      card.classList.add("sf-meter-overall");
+      details.append(ring,phase,status);
+      title.after(progress,remaining,details);
+    }
     function show(value,selecting){
       const label=selecting?"seleccionadas":"localizadas";
+      if(overall){
+        const done=ticket.moved+(ticket.omitted||0);
+        const left=Math.max(0,ticket.queueSize-done);
+        const estimate=ticket.automatic&&ticket.moved&&ticket.created&&Date.now()>ticket.created?
+          Math.ceil((Date.now()-ticket.created)/done*left/60000):0;
+        remaining.textContent=[value+" / "+total+" "+label,ticket.omitted?ticket.omitted+(ticket.omitted===1?" pendiente":" pendientes"):"",
+          estimate&&estimate<1440?"~"+estimate+" min restantes":""].filter(Boolean).join(" · ");
+      }
       const percent=value/total*100;
       ring.style.setProperty("--sf-complete",percent+"%");
       ring.setAttribute("aria-label","Fotos "+label);
@@ -1787,7 +2153,7 @@
         ring.setAttribute("aria-valuemax",String(n));
         number.nextSibling.textContent=" / "+n;
       },
-      message(text){status.textContent=text;},
+      message(text){status.textContent=text;if(overall)remaining.textContent=text;},
       locate(value,seen,pass,detail=""){
         show(value,false);
         title.textContent=detail||(value===total?"Verificando el recorrido":"Buscando tus fotos");
@@ -1798,13 +2164,15 @@
         card.classList.add("sf-meter-select");
         phase.textContent="Paso 2 de 2";
         title.textContent=value===total?"Verificando la selección":"Seleccionando fotos";
-        status.textContent=ticket.omitted?ticket.omitted+" pendientes · Solo se mueven fotos y vídeos individuales":"En Google Fotos";
+        status.textContent=ticket.omitted?ticket.omitted+(ticket.omitted===1?" pendiente":" pendientes")+" en la papelera local":"En Google Fotos";
       }
     };
   }
 
   async function runBatch(ticket,previous=null){
     const {area,kind,includeOld}=ticket;
+    const started=performance.now();
+    let selecting=null;
     const ids=ticket.ids.slice();
     openOverlay();mode="mark";
     const view=root, path=ticket.slot+(area==="archive"?"/archive":"/");
@@ -1828,23 +2196,42 @@
       await selectAccount();guard();
       if(!visibleTiles().length)throw Error("Google Fotos no cargó la cuadrícula.");
       await loadProtected();guard();
-      await verifyBatch(ids,kind,area,includeOld,false,ticket.automatic?ticket:null);
+      await verifyBatch(ids,kind,area,includeOld,false,ticket);
       const targets=new Set(ids);
       const scroller=getScroller();
       const route=ticket.total>1||ticket.automatic?SwipeBatch.gridRoute(ticket,previous,scroller):null;
       const hintKey=ticket.automatic?SwipeInsights.key(scope,"route2:"+ticket.slot+":"+area):null;
-      // Positions from a different session must never authorize a click. Only
-      // reuse upon a new explicit queue request, with an empty selection.
-      if(!previous&&ticket.automatic&&selectionCount()===0){
-        const data=(await chrome.storage.local.get(hintKey))[hintKey];
-        const recovered=SwipeBatch.restoreHints(data,ids,scroller);
-        if(recovered.size>=ids.length*.85)for(const [id,y] of recovered)route.hints.set(id,y);
+      let resumeTop=0;
+      // A fresh Photos grid may omit the counter until the first click.
+      // Hints only steer scrolling. Fast selection requires an exact count
+      // after every click, including the first one.
+      if(ticket.automatic&&(!previous||route.hints.size<ids.length*.85)&&!(selectionCount()>0)&&!externalSelection(visibleTiles(),done)){
+        const pre=SwipeLibrary.prefix(scope);
+        const stored=await chrome.storage.local.get([hintKey,...ids.map(id=>pre+id)]);
+        const data=stored[hintKey];
+        const recovered=SwipeBatch.restoreHints(data,[...ids,...(ticket.ahead||[])],scroller);
+        for(const id of ids){
+          const item=stored[pre+id],pos=item?.position;
+          if(!pos||pos.slot!==ticket.slot||item.location!==area||recovered.has(id)&&pos.time<=data.time)continue;
+          const hit=SwipeBatch.restoreHints({...pos,entries:[[id,pos.y]]},[id],scroller);
+          if(hit.has(id))recovered.set(id,hit.get(id));
+        }
+        for(const [id,y] of recovered){
+          if(targets.has(id)){if(!route.hints.has(id))route.hints.set(id,y);}
+          else route.note(id,y);
+        }
+        if(route.hints.size<ids.length*.85&&data?.partial&&data.slot===ticket.slot&&data.area===area&&
+          data.ids?.length===ids.length&&ids.every((id,i)=>id===data.ids[i])&&
+          SwipeBatch.restoreHints({...data,entries:[["cursor",data.cursor]]},["cursor"],scroller).size)
+          resumeTop=Math.max(0,data.cursor-scroller.clientHeight);
+        if(!resumeTop&&route.hints.size<ids.length*.85)route.hints.clear();
       }
       // Preflight without changing any checkbox. Keep positions only as hints, never as identity.
       let bottom=0, pass=0, stalls=0, lastGood=0, stalledAt=-1;
       const height=scroller.clientHeight;
       const pageTop=()=>scroller===document.scrollingElement?0:scroller.getBoundingClientRect().top;
       const seen=new Set();
+      let correction=null;
       const inspect=async tiles=>{
         const waiting=a=>{
           const id=photoId(a);
@@ -1857,12 +2244,14 @@
         if(selectionCount()>0||externalSelection(tiles,done))throw Error("Ya hay fotos seleccionadas.");
         let last=0;
         const top=pageTop();
+        const centers=new Map();
         for(const a of tiles){
           const id=photoId(a),r=a.getBoundingClientRect();
           if(!id)continue;
           seen.add(id);
           last=Math.max(last,r.bottom-top);
           const center=scroller.scrollTop+r.top-top+r.height/2;
+          if(route&&!targets.has(id)&&r.height>0)centers.set(id,center);
           if(targets.has(id)&&pendingLabel(a))continue;
           if(targets.has(id)&&(!singleAsset(a)||unsafe.has(id))){
             unsafe.add(id);positions.delete(id);
@@ -1873,6 +2262,8 @@
             route.note(id,center);
           }
         }
+        if(fast)correction=route.correction(centers,height);
+        if(route?.points.size&&!fast)route.remember(centers);
         return last;
       };
       const narrow=async()=>{
@@ -1916,24 +2307,30 @@
         await inspect(visibleTiles());
         for(const [id,y] of planned){
           if(positions.has(id)||unsafe.has(id))continue;
-          const aim=y+drift-height/2;
           const tried=new Set();
-          for(const shift of [0,-1,1]){
+          const jumps=[drift,drift-height,drift+height];
+          let corrected=false;
+          for(let jump=0;jump<jumps.length;jump++){
+            const offset=jumps[jump];
             guard();
             while(document.hidden){meter.message("En pausa · Vuelve a esta pestaña");await sleep(500);guard();}
             if(!scroller.isConnected)throw Error("Google Fotos cambió la cuadrícula. Vuelve a preparar el lote.");
-            const top=Math.max(0,Math.min(scroller.scrollHeight-height,aim+shift*height));
+            const top=Math.max(0,Math.min(scroller.scrollHeight-height,y+offset-height/2));
             if(tried.has(top))continue;
             tried.add(top);
             meter.locate(positions.size,seen.size,0,"Verificando ubicaciones");
             scrollTo(scroller,top);
             for(let retry=0;retry<5;retry++){
-              await sleep(retry===0?150:100);guard();
+              await sleep(retry===0?75:120);guard();
               if(document.hidden)break;
               const last=await inspect(visibleTiles());
               if(positions.has(id)||unsafe.has(id)||last>0&&retry>=1)break;
             }
             if(positions.has(id)||unsafe.has(id))break;
+            if(!corrected&&correction!=null&&Math.abs(correction-drift)>height*.35){
+              corrected=true;
+              jumps.splice(jump+1,0,correction);
+            }
           }
           if(positions.has(id)){
             drift=positions.get(id)-y;
@@ -1942,9 +2339,14 @@
         }
         meter.locate(positions.size,seen.size,0,"Verificando ubicaciones");
       }
-      if(fast&&unsafe.size&&positions.size+unsafe.size===ids.length)await narrow();
+      // The automatic queue can defer small gaps under the same coverage rule
+      // as a full scan. Only verified IDs continue to the selection stage.
+      if(fast&&!resumeTop&&positions.size<ids.length&&
+          (positions.size+unsafe.size===ids.length||
+           ticket.automatic&&positions.size>0&&positions.size+unsafe.size>=ids.length*.95))await narrow();
       if(positions.size<ids.length){
-        scrollTo(scroller,0);await sleep(550);
+        let lastSaved=performance.now();
+        scrollTo(scroller,resumeTop);await sleep(550);
         while(true){
           guard();
           if(document.hidden){
@@ -1976,14 +2378,27 @@
             }
           }
           if(last>0&&scroller.scrollTop>lastGood){lastGood=scroller.scrollTop;if(lastGood>=stalledAt)stalls=0;}
-          meter.locate(positions.size,seen.size,pass,fast?"Buscando fotos pendientes":
-            positions.size===ids.length&&route?.missing?"Ubicando los próximos lotes":"");
+          if(ticket.automatic&&!pass&&performance.now()-lastSaved>=4000&&lastGood>height){
+            lastSaved=performance.now();
+            const checkpoint={partial:true,time:Date.now(),slot:ticket.slot,area,ids:ids.slice(),cursor:lastGood,
+              width:scroller.clientWidth,extent:scroller.scrollHeight,
+              entries:[...positions,...route.points].filter(([,v])=>Number.isFinite(v)).slice(0,4000)};
+            await chrome.storage.local.set({[hintKey]:checkpoint}).catch(()=>{});
+            guard();
+          }
+          const left=ids.length-positions.size-unsafe.size;
+          meter.locate(positions.size,seen.size,pass,fast&&left>0?
+            "Buscando "+left+(left===1?" pendiente":" pendientes"):
+            !left&&route?.missing?"Ubicando los próximos lotes":"");
           // The first pass also checks for pre-existing offscreen selections.
           // Only a subsequent, confirmed batch may finish recovery early.
           if(fast&&positions.size===ids.length)break;
           const end=scroller.scrollTop+height>=scroller.scrollHeight-3;
           if(bottom>=3&&end){
             if(positions.size===ids.length)break;
+            if(resumeTop&&positions.size+unsafe.size<ids.length){
+              resumeTop=0;bottom=lastGood=stalls=0;stalledAt=-1;scrollTo(scroller,0);await sleep(550);continue;
+            }
             if(unsafe.size&&!ticket.automatic||ticket.automatic&&positions.size+unsafe.size>=ids.length*.95){
               await narrow();
               break;
@@ -1994,7 +2409,14 @@
           const old=scroller.scrollTop;
           const step=pass?height*.72:Math.max(height*.55,Math.min(height*1.55,last-height*.28));
           scrollTo(scroller,old+step);
-          await sleep(pass?480:195);
+          // Continue as soon as the next rows render. When Photos is slow,
+          // keep the old delay and let the loader recovery above take over.
+          if(pass)await sleep(480);
+          else{
+            await sleep(75);guard();
+            if(!visibleTiles().some(a=>!seen.has(photoId(a))&&a.getBoundingClientRect().bottom-pageTop()>=height*.98))
+              await sleep(120);
+          }
           if(scroller.scrollTop<=old+2){
             if(++bottom>=5)throw Error("No se pudo recorrer toda la cuadrícula.");
             await sleep(550);
@@ -2002,12 +2424,14 @@
         }
       }
       guard();
-      await verifyBatch(ids,kind,area,includeOld,false,ticket.automatic?ticket:null);
+      const cache={ids};
+      await verifyBatch(ids,kind,area,includeOld,false,ticket,cache);
       if(ticket.automatic){
         const snapshot={time:Date.now(),width:scroller.clientWidth,extent:scroller.scrollHeight,
-          entries:[...positions,...(route.next(positions)?.points||[])].filter(([,y])=>Number.isFinite(y)).slice(0,4000)};
+          entries:[...positions,...route.points].filter(([,y])=>Number.isFinite(y)).slice(0,4000)};
         await chrome.storage.local.set({[hintKey]:snapshot}).catch(()=>{});
       }
+      selecting=performance.now();
       meter.select(0);
       const ordered=[...ids].sort((a,b)=>positions.get(b)-positions.get(a));
       for(const id of ordered){
@@ -2019,7 +2443,7 @@
           for(const shift of [0,-1,1,-2,2,-3,3]){
             scrollTo(scroller,Math.max(0,positions.get(id)-height/2+shift*height));
             for(let retry=0;retry<(shift?10:42);retry++){
-              await sleep(retry===0?135:110);guard();a=find();if(a)break;
+              await sleep(retry===0?75:110);guard();a=find();if(a)break;
             }
             if(a)break;
           }
@@ -2037,8 +2461,9 @@
           meter.narrow(positions.size);meter.select(done.size);
           continue;
         }
-        await verifyBatch([id],kind,area,includeOld,true);
+        await verifyBatch([id],kind,area,includeOld,true,null,cache);
         guard();
+        if(cache.revision!==decisionRevision)throw Error("Cambiaron las decisiones del lote.");
         a=find();
         const box=a&&checkboxFor(a);
         const count=selectionCount();
@@ -2054,7 +2479,7 @@
         let checked=false;
         const offsets=[0,-1,1,-2,2,-3,3];
         for(let i=0;i<78;i++){
-          await sleep(i?120:45);guard();
+          await sleep(i===0?20:i===1?50:120);guard();
           const check=find();
           if(i===7)meter.message("Verificando una casilla en Google Fotos…");
           if(!check&&i>=8&&(i-8)%10===0&&!document.hidden){
@@ -2071,14 +2496,16 @@
       await sleep(300);guard();
       await registerSubset();
       nextRoute=route?.next(positions);
-      await verifyBatch(ids,kind,area,includeOld,false,ticket.automatic?ticket:null);
+      await verifyBatch(ids,kind,area,includeOld,false,ticket);
       guard();
       if(done.size!==ids.length||selectionCount()!==ids.length||externalSelection(visibleTiles(),done))
         throw Error("No se pudo confirmar el total en Google Fotos.");
     }catch(e){error=e.message||"No se pudo preparar el lote.";}
     finally{if(stopSelection===stop)stopSelection=null;}
     if(root!==view)return;
-    const registered=await tell("batchState",{created:ticket.created,index:ticket.index,failedId:cancelled?null:failedId,state:error?"failed":"ready"}).catch(()=>false);
+    const ended=performance.now();
+    const timing={locateMs:Math.round((selecting??ended)-started),selectMs:selecting==null?0:Math.round(ended-selecting)};
+    const registered=await tell("batchState",{created:ticket.created,index:ticket.index,timing,failedId:cancelled?null:failedId,state:error?"failed":"ready"}).catch(()=>false);
     if(!error&&ticket.total&&!registered)error="La cola ya no está activa.";
     if(root!==view)return;
     root.replaceChildren();
@@ -2335,7 +2762,7 @@
       // An old summary may include a photo locked or trashed in another tab.
       if (!undoMark && hasChromeStorage) {
         const list=[...ids];
-        const latest=await store.get(globalKey());
+        const latest=await readDecisions();
         for(let n=0;n<list.length && !job.stopped();n+=250){
           const batch=list.slice(n,n+250),pre=SwipeLibrary.prefix(scope);
           const checks=await chrome.storage.local.get(batch.flatMap(id=>[protectedKey(id),pre+id]));
@@ -2355,6 +2782,7 @@
     finally { if (stopSelection === stop) stopSelection = null; }
     if (view !== root) return;
     const done = job.done, now = Date.now();
+    for(const id of done)edited.add(id);
     if (undoMark) {
       for (const id of done) delete G.m[id];
       const left = [...ids].filter(id => !done.has(id));
@@ -2565,7 +2993,7 @@
     const pre=SwipeLibrary.prefix(scope);
     const keys=origin?items.flatMap(it=>[protectedKey(it.id),pre+it.id]):[];
     const data=await chrome.storage.local.get([globalKey(),...keys]);
-    const latest=data[globalKey()];
+    const latest=await SwipeLibrary.decisions(scope,null,data[globalKey()]);
     if(origin){
       if(!live())throw Error("La búsqueda cambió.");
       for(const {id} of items){
@@ -2611,6 +3039,10 @@
       comparePage:()=>collect(true,"compare"),swipePage:()=>collect(true,"swipe"),onGrid,
       sizes: G.size, fmtSize, close: closeOverlay, back: () => start(),
       digup: (text,excluded) => showDigUp(text, true,excluded), accountPath: accountPath(), sizedUrl,
+      beforeBulk:async()=>{
+        if(pendingWrite)await pendingWrite;
+        if(!current()||root!==view||!account)throw Error("Actualiza la papelera antes de continuar.");
+      },
       tell, history:G.t, marked:G.m, locked, toggleLock, syncOptions, analyze:()=>analyzeLibrary(), backup:()=>tell("backup"), titleOf: monthTitle, goMonth: key => goDate(monthTitle(key)),
       currentSummary: S?.items.length ? showSummary : null,
       launch: async job => {
@@ -2750,6 +3182,14 @@
   }
   if (hasChromeStorage) chrome.storage.onChanged.addListener((changes,area) => {
     if (area!=="local" || !scope) return;
+    if(Object.hasOwn(changes,globalKey()))decisionRevision++;
+    const choicePrefix=storageKey("decision:");
+    for(const [key,{newValue}] of Object.entries(changes))if(key.startsWith(choicePrefix)){
+      const id=key.slice(choicePrefix.length),wasCurrent=checkedRevision===decisionRevision;
+      decisionRevision++;
+      if(wasCurrent&&newValue&&(newValue.d||undefined)===G.d[id]&&newValue.t===G.t[id]&&newValue.m===G.m[id])
+        checkedRevision=decisionRevision;
+    }
     if(pruneBin&&current()){
       const prefix=SwipeLibrary.prefix(scope),removed=new Set();
       for(const [k,{newValue:it}] of Object.entries(changes)){
@@ -2766,7 +3206,7 @@
   });
   async function toggleLock(id, it) {
     if (!current() || !account || !hasChromeStorage) return;
-    const latest=await store.get(globalKey());
+    const latest=await readDecisions();
     if(!current())return;
     if(latest?.d && (Object.keys(latest.d).some(k=>!locked.has(k)&&latest.d[k]!==G.d[k]) ||
       Object.keys(G.d).some(k=>!locked.has(k)&&!latest.d[k]))){
@@ -2987,6 +3427,7 @@
     });
     tell("take").then(async ticket=>{
       if(!ticket || root)return;
+      if(ticket.task==="individual")return reviewIndividual(ticket);
       if(ticket.task==="batch")return runBatch(ticket);
       if(ticket.task==="trashCheck")return checkTrashGrid(ticket);
       if(ticket.task==="filter")return refreshFilter(ticket);

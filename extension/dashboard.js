@@ -199,6 +199,15 @@ const SwipeDashboard=(()=>{
         h("span",{},line),h("b",{class:"db-state db-"+r.state},states[r.state])));
       details.ontoggle=()=>{
         if(!details.open||details.children.length>1)return;
+        if(r.timing){
+          const duration=ms=>{
+            const s=Math.round(ms/1000);
+            return ms<1000?"<1 s":s<60?s+" s":Math.floor(s/60)+" min "+s%60+" s";
+          };
+          const stages=[["Localizar",r.timing.locateMs],["Seleccionar",r.timing.selectMs],
+            ["Esperar confirmación",r.timing.confirmMs]].filter(([,ms])=>Number.isFinite(ms));
+          if(stages.length)details.append(note(stages.map(([name,ms])=>name+" "+duration(ms)).join(" · ")));
+        }
         const byId=new Map([...ui.source,...bin].map(it=>[it.id,it]));
         const confirmed=new Set(r.confirmed),present=new Set(r.present);
         const links=h("div",{class:"db-proof"});
@@ -308,10 +317,16 @@ const SwipeDashboard=(()=>{
       const waiting=note("Leyendo tus decisiones…");
       page("Historial de limpieza",waiting);
       const pre=key(scope,"log:"),log=[],seen=new Set(),byId=new Map(inventory.map(i=>[i.id,i]));
-      const keys=(await chrome.storage.local.getKeys()).filter(k=>k.startsWith(pre));
+      const latest=SwipeLibrary.decisionKey(scope);
+      const keys=(await chrome.storage.local.getKeys()).filter(k=>k.startsWith(pre)||k.startsWith(latest));
       for(let i=0;i<keys.length;i+=200){
         const rows=await chrome.storage.local.get(keys.slice(i,i+200));
-        for(const list of Object.values(rows))for(const e of list){seen.add(e.id);log.push(e);}
+        for(const [k,list] of Object.entries(rows)){
+          if(k.startsWith(latest)){
+            const id=k.slice(latest.length);seen.add(id);
+            log.push({id,at:list.t||list.at,choice:list.d||"undo"});
+          }else for(const e of list){seen.add(e.id);log.push(e);}
+        }
       }
       for(const [id,at] of Object.entries(ctx.history))if(!seen.has(id)&&decisions[id])log.push({id,at,choice:decisions[id]});
       log.sort((a,b)=>b.at-a.at);
@@ -381,7 +396,7 @@ const SwipeDashboard=(()=>{
     ];
     if(studio){
       nav.push(["search","Explorar índice",()=>ctx.digup(studio.hero.querySelector("input").value.trim())]);
-      nav.splice(1,0,["search","Sugerencias",()=>studio.open()],["calendar","5 minutos",()=>studio.open("",25)]);
+      nav.splice(1,0,["search","Sugerencias",()=>studio.open()],["calendar","5 minutos",studio.fiveMinutes]);
       const priority=["Inicio","Sugerencias","5 minutos","Personas","Exclusiones","Papelera local","Por verificar","Historial"];
       nav.sort((a,b)=>(priority.includes(a[1])?priority.indexOf(a[1]):99)-(priority.includes(b[1])?priority.indexOf(b[1]):99));
     }
@@ -394,7 +409,7 @@ const SwipeDashboard=(()=>{
         if(f===verify)b.append(h("span",{class:"db-hold-count",hidden:!pendingCount()},num(pendingCount())));
         return b;
       })),
-      h("div",{class:"db-tail"},control("help","Guía rápida",help,"db-nav"),h("small",{},"Swipe Fotos 2.6.2 · Chrome")));
+      h("div",{class:"db-tail"},control("help","Guía rápida",help,"db-nav"),h("small",{},"Swipe Fotos 3.4.1 · Chrome")));
     if(studio){
       const links=rail.querySelector(".db-links");
       const extra=h("details",{class:"st-nav-extra"},h("summary",{},"Más herramientas"));

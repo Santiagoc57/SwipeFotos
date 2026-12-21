@@ -12,7 +12,7 @@ async function run(importing) {
   let db,native;
   try {
     message(importing?"Verificando la copia y la cuenta…":"Preparando el respaldo…");
-    db=await clipDb(); native=bridge(scope);
+    db=await clipDb(); if(el("vectors").checked)native=bridge(scope);
     if (importing) {
       const ok=await combine(scope,native,db,el("file").files[0],pass);
       message(ok?"Restauración terminada. Recarga las pestañas de Google Fotos.":"Restauración cancelada.");
@@ -51,8 +51,9 @@ async function recover(scope,slot) {
 }
 account.then(async scope=>{
   if(!scope)return;
-  const n=bridge(scope),box=el("copies");
+  const box=el("copies");let n;
   try {
+    n=bridge(scope);
     const {copies}=await n.request({op:"vaultList"});
     if(!copies.length)box.textContent="Todavía no hay copias locales.";
     for(const {slot,time} of copies){
@@ -61,5 +62,5 @@ account.then(async scope=>{
       b.onclick=()=>recover(scope,slot);box.append(b);
     }
   }catch{box.textContent="Comprueba el puente local de Swipe Fotos.";}
-  finally{n.close();}
+  finally{n?.close();}
 });

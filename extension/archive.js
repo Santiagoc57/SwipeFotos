@@ -36,10 +36,14 @@ function clipPage(db, scope, cursor) {
 }
 async function* chunks(scope, native, db) {
   const prefix = "swipefotos:v2:"+scope+":";
-  const keys = (await store.getKeys()).filter(k=>(k.startsWith(prefix)&&!["pump","vault"].includes(k.slice(prefix.length)))||k==="swipefotos:settings");
+  // Export a single compatible snapshot including all swipe overrides.
+  const global=await SwipeLibrary.decisions(scope);
+  if(global)yield {storage:{[prefix+"global"]:global}};
+  const keys = (await store.getKeys()).filter(k=>(k.startsWith(prefix)&&
+    !/^(?:decision:|route2:|neighbors[0-9]+$|resumeQueue$|global$|pump$|vault$)/.test(k.slice(prefix.length)))||k==="swipefotos:settings");
   for (let n=0;n<keys.length;n+=128) yield {storage:await store.get(keys.slice(n,n+128))};
   let cursor = 0;
-  do {
+  if(native)do {
     const page = await native.request({op:"dump",cursor});
     cursor = page.cursor;
     if (cursor) yield {vectors:page.rows};
@@ -89,16 +93,19 @@ async function* unpack(scope,file,password) {
 }
 async function combine(scope, native, db, file, password) {
   const pre = "swipefotos:v2:"+scope+":";
+  let vectors=false;
   // Verify every authenticated frame, including the end marker, before writing.
   for await (const chunk of unpack(scope,file,password)) {
+    if(chunk.vectors)vectors=true;
     if (chunk.storage && Object.keys(chunk.storage).some(k=>k!=="swipefotos:settings" && !k.startsWith(pre))) throw Error("Cuenta incorrecta.");
     if (chunk.storage && Object.entries(chunk.storage).some(([k,v])=>k.startsWith(pre+"digup:") &&
         v.preview && !SwipeLibrary.mediaUrl(v.preview))) throw Error("Miniatura con origen desconocido.");
     if (chunk.clip?.some(it => typeof it.id!=="string" || !Array.isArray(it.emb))) throw Error("Caché dañada.");
   }
+  if(vectors&&!native&&!confirm("El índice DigUp quedará fuera. ¿Restaurar solo los datos de Chrome y volver a indexar después?"))return false;
   if (!confirm("¿Combinar el respaldo con la memoria de esta cuenta en Chrome?")) return false;
   for await (const chunk of unpack(scope,file,password)) {
-    if (chunk.vectors) await native.request({op:"restore",rows:chunk.vectors});
+    if (chunk.vectors&&native) await native.request({op:"restore",rows:chunk.vectors});
     if (chunk.clip) await new Promise((resolve,reject)=>{
       const tx=db.transaction("emb","readwrite"), table=tx.objectStore("emb");
       for(const it of chunk.clip) {
@@ -111,7 +118,7 @@ async function combine(scope, native, db, file, password) {
     const current=await store.get(Object.keys(chunk.storage)), patch={};
     for (const [k,value] of Object.entries(chunk.storage)) {
       if (k===pre+"global") {
-        const g=current[k]||{}, merged={};
+        const g=await SwipeLibrary.decisions(scope,null,current[k])||{}, merged={};
         for (const field of ["d","t","cat","why","m","info","searches","size"]) merged[field]={...value[field],...g[field]};
         merged.m={...g.m};
         patch[k]=merged;

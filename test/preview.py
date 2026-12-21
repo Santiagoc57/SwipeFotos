@@ -14,7 +14,7 @@ for(let i=0;i<413;i++){
 }
 const sends=[];let syncs=0;
 let state="preparing",index=0;
-SwipeBatch.preview({h,btn,screen:screenEl,rows,label:"Duplicados",kind:"del",back:()=>{},groups,valid:()=>true,refreshTrash:()=>syncs++,
+SwipeBatch.preview({h,btn,screen:screenEl,rows,label:"Duplicados",kind:"del",back:()=>{},groups,history:Array(3).fill({state:"stopped",at:Date.now(),ids:["0-1"]}),valid:()=>true,refreshTrash:()=>syncs++,
  send:async (part,area,queue)=>{sends.push(part);window.pending=queue;return 1;},check:async()=>({state,index})});
 let n=0;function check(ok){n++;if(!ok)throw Error("preview"+n);}
 const parts=()=>Array.from(document.querySelectorAll(".sf-part"));
@@ -22,6 +22,8 @@ const count=()=>document.querySelectorAll(".sc-block").length;
 const syncButton=document.querySelector(".sf-queue-status button");
 check(syncButton.hidden);
 check(count()===16);
+check(!document.querySelector(".sf-queue-details").open&&document.querySelector(".sf-chain").textContent.includes("Preparar todo"));
+check(parts().every(p=>!p.offsetWidth));
 check(parts().map(x=>x.lastChild.textContent).join()==="500,500,500,152");
 const first=document.querySelector(".sf-st-del");first.click();
 check(parts()[3].lastChild.textContent==="151");
@@ -56,6 +58,17 @@ setTimeout(()=>{
 },3800);
 setTimeout(()=>{
  check(count()===0 && parts().every(p=>p.disabled));
+ SwipeBatch.preview({h,btn,screen:screenEl,rows,label:"Papelera local",kind:"del",valid:()=>true,
+   groups,autoAvailable:true,approvals:[["person",["0-1"]]],back:()=>{},send:()=>check(false)});
+ const auto=document.querySelector(".sf-parts .sf-trash");
+ check(auto.offsetWidth>0&&auto.textContent.includes("Mover todo"));
+ check(document.querySelector(".sf-queue-summary").textContent.includes("1 protegida"));
+ check(document.querySelector(".sf-chain").offsetWidth===0);
+ auto.click();check(sends.length===2);
+ document.querySelector(".sf-st-del").click();
+ check(!document.querySelector(".sf-queue-summary").textContent.includes("protegida"));
+ check(document.querySelector(".sf-parts .sf-trash").textContent.replace(/[^0-9]/g,"")==="1651");
+ check(screenEl.scrollWidth<=screenEl.clientWidth);
  if(!window.failed)document.title="PASSED";
 },5200);
 </script>"""

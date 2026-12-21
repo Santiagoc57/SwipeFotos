@@ -13,7 +13,7 @@ import host
 scope = "a"*64
 with tempfile.TemporaryDirectory() as folder:
     path = Path(folder)
-    (path/"media").symlink_to(host.DIRECTORY/"media")
+    (path/"media").symlink_to(os.environ.get("SWIPE_MEDIA",host.DIRECTORY/"media"))
     host.DIRECTORY = path
     image = Image.new("RGB",(1100,300),"white")
     ImageDraw.Draw(image).text((50,100),"FACTURA 2026",fill="black",font=ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf",90))
@@ -30,6 +30,9 @@ with tempfile.TemporaryDirectory() as folder:
         result=call("ocr",items=[item])
         print(result,flush=True)
         assert "FACTURA" in result["texts"]["receipt"]
+        quality=call("faces",items=[item])["faces"]["receipt"]
+        assert quality == dict(version=1,count=0,open=0,closed=0,sharp=0,measured=0),quality
+        print("Vision completed, no face data retained for document")
         call("videoStart")
         data=(path/"clip.mp4").read_bytes()
         for offset in range(0,len(data),65536):

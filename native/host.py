@@ -148,7 +148,7 @@ def video(db, model, account, msg):
 
 
 
-def index_batch(db, model, account, items, ocr=False):
+def index_batch(db, model, account, items, analysis=None):
     if not isinstance(items, list) or not 1 <= len(items) <= 8:
         raise ValueError("Tamaño de lote inválido.")
     ids, paths = [], []
@@ -165,7 +165,12 @@ def index_batch(db, model, account, items, ocr=False):
             path.write_bytes(jpg)
             ids.append(key)
             paths.append(str(path))
-        if ocr:
+        if analysis == "faces":
+            results = media("faces", *paths)
+            if len(results) != len(ids) or not all(isinstance(it, dict) and it.get("version")==1 for it in results):
+                raise ValueError("Actualiza el módulo multimedia de Swipe Fotos.")
+            return {"faces": dict(zip(ids, results))}
+        if analysis == "ocr":
             data = dict(zip(ids, media("ocr", *paths)))
             return {"texts": {k: v if isinstance(v, str) else v["text"] for k,v in data.items()},
                     "qrs": [k for k,v in data.items() if isinstance(v, dict) and v["qr"]]}
@@ -298,10 +303,9 @@ def similar(db, where, params, key):
         return {"indexed": False, "ids": []}
     # DigUp returns unit vectors. Their dot product is cosine similarity.
     ranked = []
-    for other, data in db.execute("SELECT id,vector" + where + " AND id<>?", params + (key,)):
-        if not data or len(data) != ROW.size:
-            continue
-        score = sum(map(float.__mul__, query, ROW.unpack(data)))
+    rows = db.execute("SELECT id,vector,source" + where + " AND id<>?", params + (key,))
+    for other, _, scores in score_vectors(rows, [query]):
+        score = scores[0]
         if math.isfinite(score):
             ranked.append((score, other))
     # Background similarity varies with the reference. Keep the high tail,
@@ -314,18 +318,57 @@ def similar(db, where, params, key):
     return {"indexed": True, "ids": [k for _, k in hits[:1000]]}
 
 
+def accelerator():
+    import ctypes as c
+    lib = c.CDLL("/System/Library/Frameworks/Accelerate.framework/Accelerate")
+    multiply = lib.cblas_sgemm
+    multiply.restype = None
+    multiply.argtypes = [c.c_int]*6 + [c.c_float, c.c_void_p, c.c_int, c.c_void_p, c.c_int,
+                                        c.c_float, c.c_void_p, c.c_int]
+    return lib, multiply
+
+
+def score_vectors(rows, queries):
+    """Stream bounded blocks, preserving SQL order and grouping of video frames."""
+    import ctypes as c
+    try:
+        _, multiply = accelerator()
+    except (OSError, AttributeError):
+        multiply = None
+    count = len(queries)
+    weights = b"".join(ROW.pack(*v) for v in queries)
+    rows = iter(rows)
+    while True:
+        block = list(itertools.islice(rows, 1024))
+        if not block:
+            return
+        if any(not vec or len(vec) != ROW.size for _, vec, _ in block):
+            raise ValueError("Índice dañado. Vuelve a indexar la biblioteca.")
+        if not multiply:
+            for key, vec, source in block:
+                values = ROW.unpack(vec)
+                yield key, source, [sum(map(float.__mul__, q, values)) for q in queries]
+            continue
+        scores = (c.c_float * (len(block)*count))()
+        matrix = b"".join(v for _, v, _ in block)
+        multiply(101, 111, 112, len(block), count, 768, 1,
+                 matrix, 768, weights, 768, 0, scores, count)
+        for i, (key, _, source) in enumerate(block):
+            values = scores[i*count:(i+1)*count]
+            # Keep the original exclusion semantics close to the zero boundary.
+            for j in range(1, count):
+                if abs(values[j]) < 1e-6:
+                    values[j] = sum(map(float.__mul__, queries[j], ROW.unpack(block[i][1])))
+            yield key, source, values
+
+
 def image_neighbors(records):
-    """Best preceding image for each row. Only keep high-similarity edges."""
+    """Up to five direct neighbours per image, emitted once per unordered pair."""
     import ctypes as c
     if len(records) < 2:
         return []
-    # Accelerate ships with macOS. Multiply a strip at a time rather than
-    # allocating an N x N matrix or iterating over all pixel pairs in Python.
-    lib = c.CDLL("/System/Library/Frameworks/Accelerate.framework/Accelerate")
-    integer, real, ptr = c.c_int, c.c_float, c.c_void_p
-    multiply = lib.cblas_sgemm
-    multiply.restype = None
-    multiply.argtypes = [integer]*6 + [real, ptr, integer, ptr, integer, real, ptr, integer]
+    lib, multiply = accelerator()
+    ptr, real = c.c_void_p, c.c_float
     maximum = lib.vDSP_maxvi
     maximum.restype = None
     maximum.argtypes = [ptr, c.c_long, c.POINTER(real), c.POINTER(c.c_ulong), c.c_ulong]
@@ -335,17 +378,23 @@ def image_neighbors(records):
     step = min(256, max(16, 8000000 // n))
     scores = (real * (step * n))()
     value, pos = real(), c.c_ulong()
-    pairs = []
+    pairs = {}
     for start in range(0, n, step):
         stop = min(start + step, n)
-        # Row-major, A times B transposed. DigUp returns normalized vectors.
-        multiply(101, 111, 112, stop-start, stop, 768, 1,
-                 origin + start*ROW.size, 768, origin, 768, 0, scores, stop)
-        for i in range(max(1, start), stop):
-            maximum(c.byref(scores, (i-start)*stop*c.sizeof(real)), 1, c.byref(value), c.byref(pos), i)
-            if 0.89 <= value.value <= 1.001 and pos.value < i:
-                pairs.append([records[pos.value][0], records[i][0], round(value.value*10000)])
-    return pairs
+        multiply(101, 111, 112, stop-start, n, 768, 1,
+                 origin + start*ROW.size, 768, origin, 768, 0, scores, n)
+        for i in range(start, stop):
+            base = (i-start)*n
+            scores[base+i] = -2
+            for _ in range(min(5, n-1)):
+                maximum(c.byref(scores, base*c.sizeof(real)), 1, c.byref(value), c.byref(pos), n)
+                if not 0.89 <= value.value <= 1.001 or pos.value >= n:
+                    break
+                j = pos.value
+                scores[base+j] = -2
+                edge = (records[min(i,j)][0], records[max(i,j)][0])
+                pairs[edge] = round(value.value*10000)
+    return [[a,b,v] for (a,b),v in pairs.items()]
 
 
 def clip_neighbors(clips):
@@ -444,8 +493,8 @@ def handle(db, model, msg):
         return {"count": 0}
     if op in ("videoStart", "videoPart", "videoEnd"):
         return video(db, model, account, msg)
-    if op == "ocr":
-        return index_batch(db, model, account, msg["items"], True)
+    if op in ("ocr","faces"):
+        return index_batch(db, model, account, msg["items"], op)
     if op not in ("status", "cached", "index", "search", "similar", "classify"):
         raise ValueError("Operación desconocida.")
     model.start()
@@ -499,19 +548,24 @@ def handle(db, model, msg):
     prefix = model.source + "#"
     rows = db.execute("SELECT id,vector,source FROM photos WHERE account=? AND (source=? OR substr(source,1,?)=?) ORDER BY id",
                       params + (len(prefix), prefix))
+    preferred = msg.get("prefer", [])
+    if not isinstance(preferred, list) or len(preferred)>10000:
+        raise ValueError("Demasiadas coincidencias de texto.")
+    priority = {photo_id(k) for k in preferred}
     def matches():
-        for key, group in itertools.groupby(rows, lambda r: r[0]):
+        scored = score_vectors(rows, [query, *contrasts])
+        for key, group in itertools.groupby(scored, lambda r: r[0]):
             best = None
-            for _, vec, source in group:
-                row = ROW.unpack(vec)
-                if not source.startswith(prefix+"audio:") and any(
-                        sum(a*b for a,b in zip(diff,row)) > 0 for diff in contrasts):
+            for _, source, values in group:
+                if not all(map(math.isfinite, values)):
                     break
-                hit = (sum(a*b for a,b in zip(query, row)), source)
+                if not source.startswith(prefix+"audio:") and any(v > 0 for v in values[1:]):
+                    break
+                hit = (values[0], source)
                 best = hit if best is None else max(best, hit)
             else:
                 yield best[0], key, best[1][len(prefix):]
-    ranked = sorted(matches(), reverse=True)
+    ranked = sorted(matches(), key=lambda hit: (hit[1] in priority, hit), reverse=True)
     model.ranking = (account, model.source, lookup, ranked)
     return {**result_page(ranked, 0), "filters": True}
 

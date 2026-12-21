@@ -11,7 +11,7 @@ const id=createHash("sha256").update(repo+"/extension").digest("hex").slice(0,32
 fs.mkdirSync(td+"/NativeMessagingHosts");
 if (process.env.FFMPEG) {
  fs.mkdirSync(td+"/testdb");
- fs.symlinkSync(os.homedir()+"/Library/Application Support/SwipeFotos/media",td+"/testdb/media");
+ fs.copyFileSync(process.env.SWIPE_MEDIA||os.homedir()+"/Library/Application Support/SwipeFotos/media",td+"/testdb/media");
  execFileSync(process.env.FFMPEG,["-loglevel","error","-f","lavfi","-i","testsrc2=size=320x240:rate=12","-f","lavfi","-i","sine=frequency=440","-t","4","-c:v","libx264","-c:a","aac",td+"/sample.mp4"]);
 }
 // Without ffmpeg the flow still needs a file to show and share. Only the OCR and audio block needs a real video.
@@ -271,13 +271,13 @@ try{
  await snap("videos-duplicados");
  await duplicateTab("visual","Pueden ser tomas distintas");
  await duplicateTab("exact","Solo archivos de Google");
- await duplicateTab("near","Conservar todas las sugeridas");
+ await duplicateTab("near","Compara las miniaturas");
  await run('(()=>{const s=document.querySelector(".sd-mode");s.value="deep";s.dispatchEvent(new Event("change"))})()');
  await wait(220);
  assert.equal(await run('document.querySelector(".sd-mode").value'),"deep");
  await click("•••");await click("Verificar archivos");await until("SHA-256 verificado");await snap("compare");
  assert.equal(await run('document.querySelector(".sd-tab[data-kind=exact] b").textContent'),"1");
- const choices=()=>run('[...document.querySelectorAll(".sc-photo select")].map(e=>e.value)');
+ const choices=()=>run('[...document.querySelectorAll(".sc-photo .sd-decisions")].map(e=>e.dataset.choice)');
  await run('document.querySelector(".sc-tile").click()');assert.deepEqual(await choices(),["keep","del","",""]);await snap("best");
  await click("Deshacer grupo");assert.deepEqual(await choices(),["","","",""]);
  await click("Conservar todas las sugeridas");assert.equal((await choices()).filter(d=>d==="del").length,2);
@@ -288,9 +288,21 @@ try{
  await click("Conservar sugerida");assert.deepEqual((await choices()).slice(0,2).sort(),["del","keep"]);
  await click("Deshacer grupo");
 
- const choose = (i,v)=>run('(()=>{const e=document.querySelectorAll(".sc-photo select")['+i+']; e.value="'+v+'"; e.dispatchEvent(new Event("change"));})()');
- await choose(0,"del");await choose(1,"del");await click("A papelera local");await until("Deja al menos");
- await choose(1,"keep");await click("A papelera local");await until("Vista general");
+ const choose = (i,v)=>run('document.querySelectorAll(".sc-photo .sd-decisions")['+i+'].querySelector("[data-value='+v+']").click()');
+ await choose(0,"del");await choose(1,"del");await click("A papelera local");await until("Eliminar igualmente");
+ assert.ok(await run('document.activeElement.matches(".sd-inspect")'));
+ await snap("aviso-grupos");
+ await page("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+ await wait(100);
+ assert.deepEqual(await choices(),["del","del","",""]);
+ assert.equal(await run('document.querySelectorAll("dialog[open]").length'),0);
+ await click("A papelera local");await click("Revisar grupos");await until("Toca los elementos que quieras conservar");
+ assert.equal(await run('document.querySelectorAll(".sd-set").length'),1);
+ await run('document.querySelectorAll(".sd-set button")[1].click()');
+ await until("Aplicar cambios (1)");await snap("revisar-grupos");
+ await click("Aplicar cambios");
+ assert.deepEqual(await choices(),["del","keep","",""]);
+ await click("A papelera local");await until("Vista general");
  assert.equal(await run("window.__selected.size + window.__trashClicks"),0);
  assert.equal(await run('document.querySelector(".sc-bin-count").innerText'),"1");
  assert.equal(await run('document.querySelector(".sc-dup .sc-amount b").innerText'),"2");
@@ -303,7 +315,7 @@ try{
  assert.equal(await run('document.querySelector(".sc-bin-count").innerText'),"1");
  await click("Papelera local");await until("Restaurar");await snap("papelera");
  assert.equal(await run('document.querySelector(".sc-bin-tools .sf-trash").textContent'),"Eliminar 1");
- await click("Eliminar 1");await until("Lote 1");
+ await run('document.querySelector(".sc-bin-options").open=true');await click("Eliminar 1");await until("Lote 1");
  await run('document.querySelector(".sf-batch .sf-back").click()');
  await click("Restaurar");await until("Papelera local vacía");
  assert.equal(await run("window.__selected.size + window.__trashClicks"),0);
@@ -312,6 +324,15 @@ try{
  assert.equal(await run('document.querySelector(".sc-dup .sc-amount b").innerText'),"4");
  console.log("Local bin survived reload, hid a duplicate, previewed and restored without Google selections");
  await snap("recuperado");
+ await click("5 minutos");await until("revisadas ·");await wait(150);
+ const clockText=selector=>run('document.querySelector("'+selector+'")?.textContent || ""');
+ assert.match(await clockText(".st-clock"),/^[45]:\d\d$/);
+ await click("Revisar con swipe");await until("Volver a resultados");await wait(200);
+ assert.match(await clockText(".sf-swipe-nav .st-clock"),/^[45]:\d\d$/);
+ await click("Volver a resultados");await wait(250);
+ assert.match(await clockText(".st-clock"),/^[45]:\d\d$/);
+ await back();await until("Vista general");
+ console.log("Five-minute clock on grid, swipe and return OK");
  await page("Page.navigate",{url:"https://photos.google.com/search/person-demo?n=3"});
  await wait(1200);
  // Los enlaces bastan para guardar un filtro aunque falten todas las miniaturas.
@@ -332,7 +353,7 @@ try{
  await run('document.querySelector(".sc-personal").open=true;document.querySelector(".sc-personal .sf-filter-chip input").click()');
  await snap("personal");await click("Guardar ajustes");await until("aprendizaje · 1");
  await run('document.querySelector(".sc-all.sc-card").click()');await until("6 elementos");
- await run('document.querySelectorAll(".sc-card-info select").forEach(e=>{if(e.closest("article").dataset.id.includes("Dec")&&e.closest("article").dataset.id.endsWith("0002")){e.value="del";e.dispatchEvent(new Event("change"));}})');
+ await run('document.querySelectorAll(".sc-card-info .sd-decisions").forEach(e=>{if(e.closest("article").dataset.id.includes("Dec")&&e.closest("article").dataset.id.endsWith("0002")){e.querySelector("[data-value=del]").click();}})');
  assert.ok(await run('document.querySelectorAll(".sf-st-del").length===1'));
  await click("A papelera local");await until("Cambios sin guardar");
  await back();await until("Vista general");
@@ -375,7 +396,7 @@ try{
  await click("Volver al centro");await until("Vista general");
 
  await click("Duplicados globales");await click("•••");await click("Proteger");await until("•••");await wait(400);await click("•••");await until("Quitar protección");await snap("protected");
- assert.ok(await run('document.querySelector(".sc-photo select").disabled'));
+ assert.ok(await run('document.querySelector(".sc-photo .sd-choice").disabled'));
  await click("Conservar sugerida");assert.equal((await choices())[0],"keep");
  await click("Deshacer grupo");
  await click("Volver al centro");await click("Respaldo y restauración");await wait(700);
@@ -439,6 +460,7 @@ try{
  await click("Volver al centro");await until("Vista general");
  if (process.env.FFMPEG) {
    await click("Analizar texto y videos");await until("Analizar pendientes");await snap("before-media");
+   assert.equal(await run('document.querySelector(".sc-media-options label:last-child input").checked'),false);
    await run('document.querySelectorAll(".sf-center input[type=checkbox]").forEach(i=>{if(!i.checked)i.click()})');
    await click("Analizar pendientes");await until("6 de 6 analizados");
    await wait(400);await snap("media");

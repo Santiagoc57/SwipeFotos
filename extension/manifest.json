@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Swipe Fotos",
-  "version": "2.6.2",
+  "version": "3.4.1",
   "description": "Organiza Google Fotos con un índice local, búsqueda por texto y revisión de duplicados. Tú decides qué conservar, archivar o eliminar.",
   "permissions": ["storage", "unlimitedStorage", "offscreen", "nativeMessaging", "alarms"],
   "host_permissions": ["https://photos.google.com/*"],

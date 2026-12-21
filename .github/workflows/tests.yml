@@ -20,12 +20,15 @@ jobs:
               for f in extension/*.js; do node --check "$f"; done
               for f in test/*.cjs; do node "$f"; done
               python3 test/assistant.py
+              python3 test/ranking.py
+              python3 test/eyes.py
           - name: screens
             run: for t in bin categories meter preview safety selection suggestions; do echo "== $t"; python3 "test/$t.py"; done
           - name: batches
             run: |
               python3 test/batch.py
-              python3 test/routes.py narrow normal reflow move lock gone
+              python3 test/routes.py narrow normal reflow move lock gone shift pending tooMany cached cachedHidden cachedOther cachedOffscreen cachedNoCount
+              python3 test/routes.py photoChange synced resume wrongSet changedDecision changedEarlier silentChange inFlight midLock unrelated
               node test/queue.mjs
           - name: big queue
             run: python3 test/routes.py full

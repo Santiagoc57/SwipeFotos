@@ -59,7 +59,7 @@ chrome.runtime.onConnect.addListener(port => {
   };
   port.onDisconnect.addListener(close);
   port.onMessage.addListener(msg => {
-    if (closed || !["cached","status","classify","search","similar","index","ocr","clear","videoStart","videoPart","videoEnd"].includes(msg?.op)) return;
+    if (closed || !["cached","status","classify","search","similar","index","ocr","faces","clear","videoStart","videoPart","videoEnd"].includes(msg?.op)) return;
     try {
       if (!native) {
         native = chrome.runtime.connectNative("com.swipefotos.digup");
@@ -84,10 +84,27 @@ function batchOperation(fn){
   batchTail=next.catch(()=>{});
   return next;
 }
+// Only IDs and time are retained. Resuming requires a new filtered preview and consent.
+async function rememberQueue(job){
+  if(job.kind!=="del"||job.individual)return;
+  const key="swipefotos:v2:"+job.scope+":resumeQueue";
+  const ids=job.parts.slice(job.index).flatMap(p=>p?.ids||[]);
+  if(ids.length)await chrome.storage.local.set({[key]:{ids,created:job.created}});
+  else await chrome.storage.local.remove(key);
+}
+// Mixed queues always finish with single-ID detail pages. Never pass a
+// grouped ID to the grid or include it in the position cache.
+const onDetail=job=>!!(job?.individual||job?.parts?.[job.index]?.detail);
+function batchPath(job){
+  const part=job.parts[job.index];
+  return job.slot+(onDetail(job)?"/photo/"+part.ids[0]:part.area==="archive"?"/archive":"/");
+}
 function batchTicket(job){
-  const {created,scope,slot,kind,includeOld,index,total}=job;
+  const {created,scope,slot,kind,includeOld,index,total,queueSize,moved}=job;
   const {ids,area}=job.parts[index];
-  return {task:"batch",omitted:job.omitted?.length||0,automatic:job.automatic,criteria:job.criteria,created,scope,slot,kind,includeOld,index,total,ids,area,issued:Date.now()};
+  const selected=new Set(ids);
+  const approvals=job.approvals?.map(([key,items])=>[key,items.filter(x=>selected.has(x))]).filter(([,items])=>items.length);
+  return {task:onDetail(job)?"individual":"batch",individual:onDetail(job),bulk:!!job.bulk,localGroups:job.localGroups,approvals,queueSize,moved,omitted:job.omitted?.length||0,automatic:job.automatic,criteria:job.criteria,created,scope,slot,kind,includeOld,index,total,ids,area,issued:Date.now()};
 }
 const batchReceipt=(id,created)=>"queue-progress:"+id+":"+created;
 async function activeBatch(scope){
@@ -112,6 +129,12 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
            !job.checking||sender.url!=="https://photos.google.com"+job.slot+"/trash")return null;
         await chrome.storage.session.set({["batch-tab:"+id]:{created:ticket.created,url:sender.url}});
       }
+      if(ticket.task==="individual"){
+        const job=await activeBatch(ticket.scope);
+        if(!onDetail(job)||job.id!==id||job.created!==ticket.created||job.index!==ticket.index||
+          job.state!=="preparing"||sender.url!=="https://photos.google.com"+batchPath(job))return null;
+        await chrome.storage.session.set({["batch-tab:"+id]:{created:ticket.created,url:sender.url}});
+      }
       if(ticket.task==="batch"){
         const job=await activeBatch(ticket.scope);
         if(job?.id!==id||job.created!==ticket.created||job.index!==ticket.index||job.state!=="preparing")return null;
@@ -119,7 +142,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         // Only the first ticket in a grid needs lookahead. Keep these IDs separate
         // from the current batch and out of the stored ticket (session quota).
         const ahead=[];
-        for(let i=job.index+1;i<job.total&&job.parts[i].area===ticket.area;i++){
+        for(let i=job.index+1;i<job.total&&!job.parts[i].detail&&job.parts[i].area===ticket.area;i++){
           for(const photo of job.parts[i].ids)ahead.push(photo);
         }
         if(ahead.length)ticket.ahead=ahead;
@@ -181,20 +204,55 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       if(keys.filter(k=>saved[k]?.groupedTile!==true||!saved[k]?.tileLabelChecked).length>part.ids.length*.05)return false;
       part.ids=part.ids.filter(x=>!omit.has(x));
       part.narrowed=true;
-      part.deferred=[...omit];
-      job.omitted=[...(job.omitted||[]),...omit];
+      // A freshly detected stack can be retried in the viewer, but only for
+      // the exact ID already authorized and before a grid move was attempted.
+      const deferred=[];
+      for(const id of omit){
+        const media=saved[SwipeLibrary.prefix(msg.scope)+id];
+        if(job.bulk&&media?.groupedTile===true&&media.tileLabelChecked&&media.preview&&!media.refreshPreview&&
+           !media.changedMedia&&!media.unavailable&&media.location!=="trash"){
+          job.parts.push({area:part.area,ids:[id],detail:true});
+        }else deferred.push(id);
+      }
+      job.total=job.parts.length;
+      part.deferred=deferred;
+      job.omitted=[...(job.omitted||[]),...deferred];
       await SwipeCleanup.write(job,"preparing");
       await chrome.storage.session.set({["active-batch:"+msg.scope]:job});
       return {ids:part.ids,omitted:job.omitted.length};
+    });
+    if(msg.action==="skipIndividual")return batchOperation(async()=>{
+      const job=await activeBatch(msg.scope);
+      if(!onDetail(job)||job.id!==id||job.created!==msg.created||job.index!==msg.index||
+          !["preparing","ready"].includes(job.state))return false;
+      const checking=job.checking&&job.bulk&&job.state==="ready";
+      if(sender.url!=="https://photos.google.com"+(checking?job.slot+"/trash":batchPath(job)))return false;
+      delete job.checking;
+      await SwipeCleanup.write(job,"failed");
+      (job.omitted??=[]).push(job.parts[job.index].ids[0]);
+      job.parts[job.index++]=null;
+      const patch={["active-batch:"+msg.scope]:job,[batchReceipt(job.source,job.created)]:{index:job.index,omitted:job.omitted}};
+      const finished=job.index===job.total;
+      if(finished)job.state="complete";
+      else{
+        await SwipeCleanup.write(job,"preparing");
+        patch[key]=batchTicket(job);
+      }
+      await chrome.storage.session.set(patch);
+      await rememberQueue(job).catch(()=>{});
+      return finished?{finished:true}:{navigate:batchPath(job)};
     });
     if(msg.action==="batchState")return batchOperation(async()=>{
       const job=await activeBatch(msg.scope);
       if(job?.id!==id||job.created!==msg.created||job.index!==(msg.index??0)||
          !["preparing","ready"].includes(job.state)||!["failed","ready"].includes(msg.state))return false;
       const part=job.parts[job.index];
+      if(onDetail(job)&&msg.state==="ready"&&(job.state!=="preparing"||
+        sender.url!=="https://photos.google.com"+batchPath(job)))return false;
       if(msg.state==="failed"&&job.state==="preparing"&&part.ids.includes(msg.failedId))
         part.deferred=[...new Set([...(part.deferred||[]),msg.failedId])];
-      await SwipeCleanup.write(job,msg.state);
+      await SwipeCleanup.write(job,msg.state,msg.timing);
+      if(msg.state==="failed")chrome.action.setBadgeText?.({tabId:job.source,text:"!"}).catch(()=>{});
       await chrome.storage.session.set({["active-batch:"+msg.scope]:{...job,state:msg.state}});
       return true;
     });
@@ -203,7 +261,12 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       if(job?.id!==id||job.created!==msg.created||job.index!==msg.index||job.state!=="ready"||
           job.kind!=="del"||job.checking)return false;
       const area=job.parts[job.index].area;
-      if(sender.url!=="https://photos.google.com"+job.slot+(area==="archive"?"/archive":"/"))return false;
+      if(onDetail(job)){
+        // Photos can navigate to the next image after the user confirms. Only the
+        // trash page can produce a receipt, and only for the original target ID.
+        const slot=new URL(sender.url).pathname.match(/^\/u\/\d+(?=\/|$)/)?.[0]||"";
+        if(slot!==job.slot)return false;
+      }else if(sender.url!=="https://photos.google.com"+job.slot+(area==="archive"?"/archive":"/"))return false;
       job.checking=true;
       await chrome.storage.session.set({["active-batch:"+msg.scope]:job,[key]:{...batchTicket(job),task:"trashCheck"}});
       return job.slot+"/trash";
@@ -216,6 +279,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       const path=job.slot+(job.checking?"/trash":part.area==="archive"?"/archive":"/");
       if(sender.url!=="https://photos.google.com"+path||msg.count!==part.ids.length)return false;
       const checked=job.checking;
+      if(onDetail(job)&&!checked)return false;
       if(checked){
         const pre=SwipeLibrary.prefix(msg.scope);
         const data=await store.get(part.ids.map(k=>pre+k));
@@ -224,28 +288,43 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       }
       const index=job.index+1, finished=index===job.total;
       await SwipeCleanup.write(job,"confirmed");
+      job.moved+=part.ids.length;
       job.parts[job.index]=null;
       job.index=index;
       job.state=finished?"complete":"preparing";
       const patch={["active-batch:"+msg.scope]:job,[batchReceipt(job.source,job.created)]:{index,omitted:job.omitted||[]}};
       const next=finished?null:batchTicket(job);
-      const navigate=next&&(checked||next.area!==part.area);
+      const navigate=next&&(checked||next.individual||next.area!==part.area);
       if(next)await SwipeCleanup.write(job,"preparing");
       if(navigate)patch[key]=next;
       await chrome.storage.session.set(patch);
+      await rememberQueue(job).catch(()=>{});
       if(finished)return {finished:true};
-      return navigate?{navigate:job.slot+(next.area==="archive"?"/archive":"/")}:{next};
+      return navigate?{navigate:batchPath(job)}:{next};
     });
     if (msg.action === "batch") return batchOperation(async()=>{
       const {ids,kind,area,scope,includeOld}=msg;
-      const parts=[{ids,area}];
+      const bulk=msg.bulk===true;
+      const parts=[{ids,area,detail:msg.detail===true}];
       if(msg.queue!==undefined){
         if(kind!=="del"||!Array.isArray(msg.queue)||!msg.queue.length)return false;
-        for(const part of msg.queue)parts.push({ids:part?.ids,area:part?.area});
+        for(const part of msg.queue)parts.push({ids:part?.ids,area:part?.area,detail:part?.detail===true});
       }
+      const individual=msg.individual===true;
+      if(individual&&(kind!=="del"||msg.automatic||includeOld||msg.approvals!==undefined||
+          parts.some(p=>p.ids?.length!==1)))return false;
+      if(bulk&&(kind!=="del"||msg.automatic!==true||includeOld||individual||
+         typeof msg.criteria!=="string"||!Array.isArray(msg.approvals)||
+         !Array.isArray(msg.localGroups)||msg.localGroups.some(pair=>!Array.isArray(pair)||
+         typeof pair[0]!=="string"||!pair[0].startsWith(SwipeGroups.prefix(scope))||!["in","out"].includes(pair[1]))))return false;
+      let details=false;
       const seen=new Set();
       if(!["del","arch"].includes(kind))return false;
       for(const part of parts){
+        if(part.detail){
+          if(!bulk||part.ids?.length!==1)return false;
+          details=true;
+        }else if(details)return false;
         if(!["photos","archive"].includes(part.area)||!Array.isArray(part.ids)||
            !part.ids.length||part.ids.length>500)return false;
         for(const photo of part.ids){
@@ -253,6 +332,9 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           seen.add(photo);
         }
       }
+      if(msg.approvals!==undefined&&(!Array.isArray(msg.approvals)||kind!=="del"||
+        msg.approvals.some(pair=>!Array.isArray(pair)||typeof pair[0]!=="string"||
+          !pair[0].startsWith(SwipeGroups.prefix(scope))||!Array.isArray(pair[1])||pair[1].some(x=>!seen.has(x)))))return false;
       const slot=sender.url.match(/^https:\/\/photos\.google\.com(\/u\/\d+)(?:\/|$)/)?.[1]||"";
       if(await activeBatch(scope))return {busy:true};
       let created=Date.now();
@@ -264,11 +346,13 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       const tab=await chrome.tabs.create({active:true,url:"about:blank"});
       const marker="active-batch:"+scope;
       try{
-        const job={id:tab.id,created,source:id,scope,kind,slot,includeOld:includeOld===true,
-          criteria:msg.automatic?msg.criteria:undefined,automatic:kind==="del"&&msg.automatic===true&&!includeOld,parts,index:0,total:parts.length,state:"preparing"};
+        const job={id:tab.id,created,source:id,scope,kind,slot,individual,bulk,localGroups:bulk?msg.localGroups:undefined,queueSize:seen.size,moved:0,includeOld:includeOld===true,
+          approvals:msg.approvals,criteria:msg.automatic?msg.criteria:undefined,automatic:kind==="del"&&msg.automatic===true&&!includeOld,parts,index:0,total:parts.length,state:"preparing"};
         await SwipeCleanup.write(job,"preparing");
         await chrome.storage.session.set({[marker]:job,[ticketKey(tab.id)]:batchTicket(job)});
-        await chrome.tabs.update(tab.id,{url:"https://photos.google.com"+slot+(area==="archive"?"/archive":"/")});
+        await rememberQueue(job).catch(()=>{});
+        chrome.action.setBadgeText?.({tabId:job.source,text:""}).catch(()=>{});
+        await chrome.tabs.update(tab.id,{url:"https://photos.google.com"+batchPath(job)});
         return {created};
       }catch(e){
         await chrome.storage.session.remove([marker,ticketKey(tab.id)]);

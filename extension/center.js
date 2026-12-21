@@ -40,7 +40,7 @@ const SwipeCenter = (() => {
     let compare = ctx.compareIds instanceof Set ? ctx.compareIds : null, initial=ctx.initial;
     const { locked, toggleLock, syncOptions, backup }=ctx;
     const inventoryRead=SwipeFlow.inventory(scope,SwipeLibrary.read);
-    let initialScroll=0,previousSummary=null,homeVersion=0,comparison=null;
+    let initialScroll=0,previousSummary=null,homeVersion=0,comparison=null,ignored=new Set();
     screen.addEventListener("click",()=>{
       if(screen.querySelector(".db-shell"))initialScroll=screen.scrollTop;
     },true);
@@ -58,6 +58,10 @@ const SwipeCenter = (() => {
         return;
       }
       ({ groups, categories, candidates } = SwipeLibrary.summarize(items, decisions, sizes));
+      groups=groups.filter(g=>!ignored.has(SwipeDuplicates.signature(g)));
+      categories.dup=groups.flat();
+      const members=new Set(categories.dup);
+      candidates=candidates.filter(i=>members.has(i)||decisions[i.id]==="del");
       const baseCandidates=candidates.slice();
       candidates.push(...bin.filter(it=>!it.issue));
       bursts=SwipeInsights.prepare(items,categories);
@@ -74,7 +78,8 @@ const SwipeCenter = (() => {
       screen.replaceChildren(head("Centro de limpieza"), note("Leyendo el índice local…"));
       try {
         const key = SwipeLibrary.jobKey(scope);
-        const [rows, data] = await Promise.all([inventoryRead(force===true), chrome.storage.local.get(key)]);
+        const [rows, data,exceptions] = await Promise.all([inventoryRead(force===true), chrome.storage.local.get(key),chrome.storage.local.get(SwipeDuplicates.ignoredKey(scope))]);
+        ignored=new Set(exceptions[SwipeDuplicates.ignoredKey(scope)]||[]);
         if (!live()||turn!==homeVersion) return;
         const sync=await SwipeSync.load(scope);
         if(ctx.tell){
@@ -209,7 +214,7 @@ const SwipeCenter = (() => {
             prepareDuplicates().then(state=>{
               if(!live()||turn!==homeVersion||!card.isConnected)return;
               const sets=duplicateSets(state);
-              const visible=Object.values(sets).flat().map(g=>g.filter(pass)).filter(g=>g.length>1);
+              const visible=Object.entries(sets).flatMap(([kind,rows])=>rows.map(g=>filteredGroup(g,pass,kind))).filter(g=>g.length>1);
               const entries=[...new Set(visible.flat())];
               line.textContent=state.error?"Solo análisis local · Reintentar":fmt(visible.length)+(visible.length===1?" grupo":" grupos")+" · "+SwipeDuplicates.levels[state.mode];
               card.querySelector(".sc-amount").replaceChildren(h("b",{},fmt(entries.length)),...(entries.length?[h("small",{},weight(entries))]:[]));
@@ -259,9 +264,19 @@ const SwipeCenter = (() => {
         .catch(()=>({edges:[],proof:new Map(),mode:"normal",error:true}));
       return comparison;
     }
+    function filteredGroup(group,test,kind){
+      const visible=group.filter(test);
+      // Filtering out the centre leaves no evidence that the other neighbours match.
+      if(visible.length<2||kind==="exact"||visible[0]===group[0])return visible;
+      const digest=it=>it.video?it.videoHash:it.fp?.digest;
+      const same=digest(visible[0]);
+      return same&&visible.every(it=>digest(it)===same)?visible:[];
+    }
     function duplicateSets(state){
       const pool=items.filter(i=>!ctx.marked[i.id]&&!held.has(i.id)&&!inProgress.has(i.id)&&decisions[i.id]!=="del");
-      return SwipeDuplicates.classify(pool,groups,state.proof,state.edges,state.mode);
+      const sets=SwipeDuplicates.classify(pool,groups,state.proof,state.edges,state.mode);
+      for(const name of ["near","visual","video"])sets[name]=sets[name].filter(g=>!ignored.has(SwipeDuplicates.signature(g)));
+      return sets;
     }
     async function browseDuplicates(force=false,tab){
       screen.onscroll=null;
@@ -272,21 +287,65 @@ const SwipeCenter = (() => {
       if(live()&&loader.isConnected)return review("dup",{state,tab});
     }
 
+    function comparePhotos(group,pick,describe,proof){
+      const order=[pick,...group.filter(i=>i!==pick)];
+      const scale=h("input",{type:"range",min:100,max:400,step:25,value:100,"aria-label":"Ampliar ambas fotos"});
+      const percent=h("output",{},"100 %");
+      const pair=h("div",{class:"sd-pair"});
+      const relation=h("span",{class:"sd-relation",role:"status"});
+      const selected=[order[0],order[1]];
+      const dialog=h("dialog",{class:"sd-warning sd-compare","aria-label":"Comparar fotos"},
+        h("div",{class:"sc-head"},h("h3",{},"Comparar"),relation,row(scale,percent,btn("Cerrar",()=>dialog.close()))),pair);
+      const panes=[0,1].map(index=>{
+        const selector=h("select",{class:"sf-input","aria-label":index?"Foto derecha":"Foto izquierda"},
+          ...order.map((it,n)=>h("option",{value:n},[n?"Foto "+(n+1):"★ Sugerida",describe(it),it.date].filter(Boolean).join(" · "))));
+        const image=h("img",{alt:index?"Foto derecha":"Foto izquierda",draggable:"false"});
+        const view=h("div",{class:"sd-image",tabindex:0},image);
+        const caption=h("small",{class:"sd-quality"});
+        const show=()=>{
+          const it=order[selector.selectedIndex];
+          selected[index]=it;
+          relation.textContent=SwipeDuplicates.relation(...selected,proof);
+          caption.textContent=SwipeInsights.faceLabel(it);
+          image.onerror=()=>{image.onerror=null;image.src=it.preview;};
+          image.src=(sizedUrl&&SwipeLibrary.mediaUrl(sizedUrl(it.preview,"w1600-h1600")))||it.preview;
+        };
+        selector.selectedIndex=index;selector.onchange=show;show();
+        pair.append(h("div",{},selector,view,caption));
+        return {view,image};
+      });
+      for(const [i,{view}] of panes.entries())view.onscroll=()=>{
+        const peer=panes[1-i].view;
+        if(view.scrollLeft!==peer.scrollLeft||view.scrollTop!==peer.scrollTop)
+          peer.scrollTo(view.scrollLeft,view.scrollTop);
+      };
+      scale.oninput=()=>{
+        percent.textContent=scale.value+" %";
+        for(const {image,view} of panes){
+          image.style.width=image.style.height=scale.value+"%";
+          view.scrollTo((view.scrollWidth-view.clientWidth)/2,(view.scrollHeight-view.clientHeight)/2);
+        }
+      };
+      dialog.onclose=()=>dialog.remove();
+      screen.append(dialog);dialog.showModal();
+    }
+
     // Explicit, bounded downloads only. A matching thumbnail never proves byte equality.
-    async function verify(group, output, button, state, update) {
+    async function verify(group, output, button, state, update, signal) {
       const limit = 40 * 1024 * 1024;
       if (group.length > 10 || group.some(it => it.bytes > limit)) {
         output.textContent = "Verificación disponible para grupos de hasta 10 fotos y 40 MiB por archivo."; return;
       }
-      if (!confirm("¿Descargar temporalmente en memoria hasta 40 MiB por foto para comparar los archivos que entrega Google?")) return;
+      if (!signal && !confirm("¿Descargar temporalmente en memoria hasta 40 MiB por foto para comparar los archivos que entrega Google?")) return;
       button.disabled = true;
       try {
         const hashes = new Set(), verified={};
         for (const it of group) {
-          if (!live() || !output.isConnected) return;
+          if (!live() || !output.isConnected || signal?.aborted) return;
           const url = SwipeLibrary.mediaUrl(sizedUrl(it.preview, "d"));
           if (!url) throw Error();
-          const res = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(30000) });
+          const timeout=AbortSignal.timeout(30000);
+          const res = await fetch(url, { credentials: "include", signal:signal?AbortSignal.any([signal,timeout]):timeout });
           const n = Number(res.headers.get("content-length"));
           if (res.status !== 200 || !res.headers.get("content-type")?.startsWith("image/") || !n || n > limit || (it.bytes && it.bytes !== n)) {
             await res.body?.cancel(); throw Error();
@@ -302,16 +361,27 @@ const SwipeCenter = (() => {
           if (offset !== n) throw Error();
           const hash=await SwipeLibrary.hash(buffer);
           hashes.add(hash);
-          verified[SwipeDuplicates.proofKey(scope,it.id)]={hash,digest:it.fp.digest,bytes:n};
+          const proof={hash,digest:it.fp.digest,bytes:n};
+          try{
+            const bitmap=await createImageBitmap(new Blob([buffer]));
+            proof.width=bitmap.width;proof.height=bitmap.height;bitmap.close();
+          }catch{} // A file can be comparable even when its format cannot be decoded.
+          verified[SwipeDuplicates.proofKey(scope,it.id)]=proof;
         }
-        if(!live()||!output.isConnected)return;
+        if(!live()||!output.isConnected||signal?.aborted)return;
         if(state){
           await chrome.storage.local.set(verified);
-          for(const it of group)state.proof.set(it.id,verified[SwipeDuplicates.proofKey(scope,it.id)].hash);
+          for(const it of group){
+            const proof=verified[SwipeDuplicates.proofKey(scope,it.id)];
+            state.proof.set(it.id,proof.hash);
+            it.bytes=proof.bytes;
+            if(proof.width)Object.assign(it,{width:proof.width,height:proof.height});
+          }
           update();
         }
         output.className = hashes.size === 1 ? "sc-verified" : "sf-warn";
         output.textContent = hashes.size === 1 ? "Archivos idénticos · SHA-256 verificado" : "Los archivos descargados son diferentes.";
+        return true;
       } catch { output.textContent = "Google no permitió verificar todo el grupo. Compara las fotos manualmente."; }
       finally { button.disabled = false; }
     }
@@ -368,8 +438,14 @@ const SwipeCenter = (() => {
         return saved.filter(([,g])=>text&&SwipeInsights.plain(g.name)===text).map(([k])=>members.get(k));
       };
       let matches=null,lookup=null,stageKey="all";
-      const stateOf=it=>SwipeFlow.stage(it,{locked,marked:ctx.marked,decisions,important:protectedIds,
+      const noPeople=new Set();
+      const stateOf=(it,override=false)=>SwipeFlow.stage(it,{locked,marked:ctx.marked,decisions,important:override?noPeople:protectedIds,
         docs:documents.checked||hideDocs.checked});
+      // The opt-in applies only to important people already in this filtered bin.
+      // A lock, a block, missing media or an active queue still excludes the item.
+      const include=h("input",{type:"checkbox",onchange:()=>update()});
+      const label=h("span",{});
+      const optIn=h("label",{class:"sc-bin-opt",hidden:true},include,icon("shield"),label);
       const stages=h("div",{class:"flow-stages",role:"group","aria-label":"Estado de las fotos"});
       const scopeInfo=note("");
       const tabs=Object.entries({all:"Todas",...SwipeFlow.stages}).map(([key,title])=>{
@@ -455,7 +531,7 @@ const SwipeCenter = (() => {
       const canRestore=id=>decisions[id]==="del"&&!locked.has(id);
       const busy=()=>saving||!!lookup||!current();
       const selection=SwipeSelection({h,screen,grid,items:()=>results,live:current,blocked:busy,canSelect:canRestore,
-        change:()=>{status.textContent="";update();}});
+        change:()=>{include.checked=false;status.textContent="";update();}});
       const {picked,toggle}=selection;
       const selectAll=tool("pickAll","Seleccionar todas",selection.all,"sf-ai");
       const cancel=tool("x","Cancelar",()=>{
@@ -463,14 +539,108 @@ const SwipeCenter = (() => {
         selection.clear();update();
       },"sf-quiet sf-clear-selection");
       const restorePicked=btn("",()=>restoreRows(results.filter(it=>picked.has(it.id))),"sf-primary sc-bin-restore");
-      const eligible=()=>visible().filter(it=>stateOf(it)==="ready");
-      const preview=btn("",()=>{
-        const rows=eligible();
-        if(!busy()&&!picked.size&&rows.length)ctx.previewBatch(rows,"Papelera local","del",{history:report.rows,autoAvailable:(documents.checked||hideDocs.checked)&&!memory.local(),rules:memory.snapshot()});
-      },"sf-trash");
-      preview.title="Revisar antes de eliminar. Tú confirmas en Google Fotos.";
+      const eligible=rows=>rows.filter(it=>stateOf(it,include.checked)==="ready");
+      // Keep ambiguous tiles out of grid clicks, even with the protection override.
+      const individual=it=>!!ctx.tell&&it.groupedTile&&it.tileLabelChecked&&it.preview&&
+        !it.changedMedia&&!it.refreshPreview&&!it.unavailable&&!ctx.marked[it.id]&&
+        it.issue==="Revisar en Google Fotos"&&stateOf(it)==="check"&&canRestore(it.id);
+      const targets=()=>results.filter(it=>individual(it)&&(!picked.size||picked.has(it.id)));
+      const guided=btn("",()=>reviewOneByOne(targets()),"sf-trash sc-bin-guided");
+      async function reviewOneByOne(list){
+        if(busy()||!list.length||list.some(it=>!individual(it)))return;
+        const parts=list.map(it=>({ids:[it.id],area:it.location==="archive"?"archive":"photos"}));
+        saving=true;update();
+        try{
+          const r=await ctx.tell("batch",{kind:"del",individual:true,...parts[0],
+            ...(parts.length>1?{queue:parts.slice(1)}:{})});
+          if(!current())return;
+          status.textContent=r?.busy?"Cierra la pestaña del lote anterior para seguir.":r?.pending?
+            "Hay fotos por verificar. Sincroniza antes de reintentar.":r?.created?
+            "Confirma cada foto en la pestaña de Google Fotos.":"No se pudo abrir la revisión.";
+        }catch{status.textContent="No se pudo iniciar la revisión. Actualiza el panel.";}
+        finally{saving=false;if(current())update();}
+      }
+      const savedQueue=await SwipeInsights.read(scope,"resumeQueue");
+      if(!live())return;
+      const remaining=new Set(!report.busy&&Date.now()-savedQueue.created<7*86400000?savedQueue.ids||[]:[]);
+      const preview=btn("",()=>prepare(false),"sf-trash");
+      const resume=btn("Continuar donde quedó",()=>prepare(true),"sf-ai sc-resume-queue");
+      // Freeze the visible IDs at the trusted click. Never expand a selection
+      // from a later search, a stack's cover or a saved list of approvals.
+      function planBulk(){
+        const rows=results.filter(it=>!picked.size||picked.has(it.id));
+        const grid=[],detail=[],exceptions=new Set();
+        for(const it of rows){
+          if(!canRestore(it.id)||ctx.marked[it.id]||it.changedMedia||it.refreshPreview||it.unavailable||
+             !it.preview||!it.category&&!it.video||SwipeFilters.isDocument(it))continue;
+          const state=stateOf(it,include.checked);
+          if(state==="ready")grid.push(it);
+          else if(state==="check"&&it.groupedTile&&it.tileLabelChecked&&it.issue==="Revisar en Google Fotos")detail.push(it);
+          else continue;
+          if(protectedIds.has(it.id))exceptions.add(it.id);
+        }
+        return {grid,detail,exceptions,count:grid.length+detail.length,total:rows.length};
+      }
+      const oneClick=h("button",{type:"button",class:"sf-btn sf-trash sc-bin-all",onclick:async e=>{
+        if(!e.isTrusted||busy()||memory.blocked())return;
+        const {grid,detail,exceptions,count,total}=planBulk();
+        if(!count)return;
+        const approvals=SwipeGroups.intersections(important,exceptions);
+        const names=approvals.map(([key])=>important.find(([k])=>key===k)?.[1]?.name).filter(Boolean);
+        const parts=SwipeBatch.split(grid,it=>SwipeInsights.stamp(it.date)??SwipeSync.dates(it.date))
+          .map(p=>({area:p.area,ids:p.rows.map(it=>it.id)}));
+        for(const it of detail)parts.push({area:it.location==="archive"?"archive":"photos",ids:[it.id],detail:true});
+        const message=["¿Mover hasta "+fmt(count)+" elementos a la papelera de Google Fotos?",
+          fmt(grid.length)+" en lotes · "+fmt(detail.length)+" por comprobar individualmente.",
+          exceptions.size?"Incluye "+fmt(exceptions.size)+" de personas importantes"+(names.length?" ("+names.join(", ")+")":"")+".":"",
+          total>count?fmt(total-count)+" fuera de esta cola.":"",
+          "Swipe Fotos confirmará automáticamente solo las coincidencias verificables. Las demás quedarán pendientes. La papelera no se vaciará."];
+        if(!confirm(message.filter(Boolean).join("\n")))return;
+        const localGroups=memory.snapshot().groups;
+        include.checked=false;saving=true;update();
+        try{
+          await ctx.beforeBulk?.();
+          const criteria=JSON.stringify(await SwipeFilters.recall(scope));
+          const ids=parts.flatMap(p=>p.ids);
+          if(!SwipeGroups.approved(await SwipeGroups.important(scope),ids,approvals))
+            throw Error("Cambiaron las personas importantes. Actualiza el panel.");
+          if(!current())return;
+          const r=await ctx.tell("batch",{kind:"del",automatic:true,bulk:true,criteria,localGroups,approvals,
+            ...parts[0],...(parts.length>1?{queue:parts.slice(1)}:{})});
+          if(!current())return;
+          status.textContent=r?.busy?"Ya hay una cola abierta. Cierra esa pestaña al terminar.":r?.pending?
+            "Hay fotos por verificar. Sincroniza antes de reintentar.":r?.created?
+            "Cola iniciada. Mantén visible la pestaña de Google Fotos.":"No se pudo iniciar la cola.";
+        }catch(err){status.textContent=err.message||"Actualiza el panel y vuelve a intentarlo.";}
+        finally{saving=false;if(current())update();}
+      }});
+      const options=h("details",{class:"sc-bin-options"},h("summary",{},"Opciones"),row(preview,guided));
+      function prepare(retry){
+        if(busy()||picked.size)return;
+        const rows=eligible(visible()).filter(i=>!retry||remaining.has(i.id));
+        if(!rows.length)return;
+        const exceptions=new Set(rows.filter(it=>protectedIds.has(it.id)).map(it=>it.id));
+        const approvals=SwipeGroups.intersections(important,exceptions);
+        include.checked=false;update();
+        ctx.previewBatch(rows,"Papelera local","del",{history:report.rows,approvals,
+          autoAvailable:(documents.checked||hideDocs.checked)&&!memory.local(),rules:memory.snapshot()});
+      }
+      preview.title="Revisar la selección antes de enviarla a Google Fotos";
       function update(){
-        const rows=results,ready=eligible(),n=picked.size;
+        const rows=results,n=picked.size;
+        const possible=rows.filter(it=>(!n||picked.has(it.id))&&protectedIds.has(it.id)&&(stateOf(it,true)==="ready"||
+          it.groupedTile&&it.tileLabelChecked&&it.issue==="Revisar en Google Fotos"&&!ctx.marked[it.id]&&
+          !it.changedMedia&&!it.refreshPreview&&!it.unavailable&&it.preview&&(it.category||it.video)&&!SwipeFilters.isDocument(it))).length;
+        if(!possible)include.checked=false;
+        optIn.hidden=!possible;
+        include.disabled=busy();
+        label.textContent="Incluir protegidas ("+fmt(possible)+")";
+        optIn.title="Solo personas importantes de esta vista. Se pedirá confirmación para esta cola.";
+        const ready=eligible(rows);
+        const count=ready.filter(i=>remaining.has(i.id)).length;
+        resume.hidden=!count||!!n;
+        resume.disabled=busy();
+        resume.textContent="Continuar donde quedó ("+fmt(count)+")";
         const filtered=visible(false,true);
         const counts={all:filtered.length,ready:0,sync:0,check:0,safe:0};
         for(const it of filtered)counts[stateOf(it)]++;
@@ -486,12 +656,25 @@ const SwipeCenter = (() => {
         restorePicked.hidden=cancel.hidden=!n;
         selectAll.disabled=cancel.disabled=restorePicked.disabled=saving||!!lookup;
         restorePicked.textContent=!n?"":saving?"Restaurando…":"Restaurar seleccionadas ("+fmt(n)+")";
-        preview.hidden=syncButton.hidden=!!n;
+        const singles=targets().length;
+        guided.hidden=!singles;
+        guided.disabled=busy();
+        guided.textContent="Eliminar una a una ("+fmt(singles)+")";
+        guided.title="Abre las fotos agrupadas y confirma cada traslado en Google Fotos";
+        preview.hidden=!!n||(!ready.length&&!!singles);
+        syncButton.hidden=!!n;
         syncButton.disabled=saving||!!lookup;
         grid.classList.toggle("sf-selecting",!!n);
         for(let i=0;i<grid.children.length&&i<rows.length;i++)paint(grid.children[i],rows[Number(grid.children[i].dataset.position??i)]);
         totals.textContent=n?fmt(n)+" de "+fmt(rows.length)+" seleccionadas":fmt(rows.length)+(rows.length===1?" elemento":" elementos")+(rows.length?" · "+weight(rows):"");
-        preview.disabled=saving||!!n||!ready.length;
+        preview.disabled=busy()||!!n||!ready.length;
+        const plan=planBulk();
+        oneClick.textContent=(n?"Eliminar selección":"Eliminar todo")+" ("+fmt(plan.count)+")";
+        oneClick.disabled=busy()||memory.blocked()||!plan.count;
+        oneClick.hidden=!ctx.tell;
+        oneClick.title="Una confirmación · "+fmt(plan.grid.length)+" en lotes y "+fmt(plan.detail.length)+" individuales";
+        options.hidden=guided.hidden&&preview.hidden;
+        if(options.hidden)options.open=false;
         preview.textContent="Eliminar "+fmt(ready.length);
         preview.setAttribute("aria-description",preview.title);
         for(const field of fields)field.disabled=saving;
@@ -504,14 +687,11 @@ const SwipeCenter = (() => {
         summary(extra,active);
         extra.inert=memory.bar.inert=saving;
         layout.order.inert=saving||!!lookup;
-        const blocked=rows.length-ready.length;
+        const blocked=plan.total-plan.count;
         warning.replaceChildren();
-        if(blocked)warning.append(note(fmt(blocked)+" fuera del lote · "+({
-          sync:"Comprueba los originales y los datos pendientes con Sincronizar.",
-          check:"Abre cada bloque en Google Fotos para comprobar sus archivos.",
-          safe:"Las protecciones impiden el traslado. Puedes restaurar estas fotos.",
-          all:"Solo se preparan las fotos listas."
-        })[stageKey]));
+        if(blocked)warning.append(note(fmt(blocked)+" fuera de la cola · "+(stageKey==="sync"?
+          "Sincroniza para actualizar los originales.":stageKey==="safe"&&possible&&!include.checked?
+          "Activa Incluir protegidas para autorizar personas importantes.":"Revisa protecciones, documentos o cambios pendientes.")));
         warning.hidden=!blocked;
       }
       async function restoreRows(list){
@@ -549,6 +729,8 @@ const SwipeCenter = (() => {
         pick.title=(on?"Quitar de la selección":"Seleccionar")+" · Mayús + clic para marcar un rango";
         pick.setAttribute("aria-label",pick.title+" · "+(it.date||it.origin));
         const action=card.querySelector(".sc-restore-one");
+        const remove=card.querySelector(".sc-single-trash");
+        if(remove){remove.hidden=!!picked.size;remove.disabled=busy()||!individual(it);}
         action.disabled=saving;
         action.textContent=picked.size?(on?"Desmarcar":"Seleccionar"):"Restaurar";
         action.title=picked.size?pick.title:"Quitar de la papelera local y volver a mostrar";
@@ -563,11 +745,14 @@ const SwipeCenter = (() => {
         const pick=h("button",{type:"button",class:"sf-pick",onclick:e=>toggle(it.id,e.shiftKey)});
         const open=h("button",{type:"button",class:"sf-open-photo",title:"Abrir en Google Fotos",
           "aria-label":"Abrir en Google Fotos · "+(it.date||it.origin),onclick:()=>window.open(link.href,"_blank","noopener,noreferrer")},"↗");
-        const card=h("article",{class:"sf-result"},link,pick,open,h("small",{title:it.origin},it.origin),restore);
+        const card=h("article",{class:"sf-result"},link,pick,open,h("small",{title:it.origin},it.origin),
+          individual(it)?h("div",{class:"sc-bin-actions"},restore,
+            btn("Eliminar",()=>reviewOneByOne([it]),"sf-quiet sc-single-trash")):restore);
         paint(card,it);
         return card;
       }
       function draw(preserve=false){
+        include.checked=false;
         const pos=preserve?screen.scrollTop:0;
         const initial=preserve?Math.max(72,grid.childElementCount):72;
         selection.clear();
@@ -600,7 +785,7 @@ const SwipeCenter = (() => {
         held.size?row(btn("Por verificar · "+fmt(held.size),()=>{initial="verify";home();},"sf-ai")):"",
         h("div",{class:"sf-row sc-bin-search st-search"},icon("search"),query,visual,search,reset),extra,memory.bar,
         scopeInfo,stages,
-        h("div",{class:"sc-head sc-toolbar sc-bin-tools sf-results-tools"},totals,layout.order,layout.columns,syncButton,cancel,selectAll,restorePicked,preview),
+        h("div",{class:"sc-head sc-toolbar sc-bin-tools sf-results-tools"},totals,layout.order,layout.columns,syncButton,cancel,selectAll,restorePicked,optIn,resume,options,oneClick),
         warning,status,grid,h("div",{class:"sf-results-bottom"},more));
       draw();
     }
@@ -631,7 +816,7 @@ const SwipeCenter = (() => {
       const recommended=quick.items.concat(pending.filter(i=>!ranked.has(i.id))).filter(i=>!bestIds.has(i.id));
       const priority=i=>memoriesById.has(i.id)?-1:(quick.signals.get(i.id)?.priority||0);
       recommended.sort((a,b)=>priority(b)-priority(a));
-      intelligence={pool:recommended,similarPool:pending,why:quick.why,signals:quick.signals,trained:quick.trained,memoriesById};
+      intelligence={personalize:pref.personalize!==false,pool:recommended,similarPool:pending,why:quick.why,signals:quick.signals,trained:quick.trained,memoriesById};
       const task=(key,glyph,title,sub,list,why)=>h("button",{class:"sc-card sc-"+key,disabled:!list.length,
         onclick:()=>review(key,{list,title,why})},
         h("span",{class:"sc-glyph"},icon(glyph)),h("span",{class:"sc-title"},h("b",{},title),h("small",{},sub)),
@@ -658,7 +843,10 @@ const SwipeCenter = (() => {
           h("label",{class:"sf-filter-chip"},input,names.get(key)?.name||"Grupo no disponible")):
           note("Abre una persona en Google Fotos y usa Guardar como filtro para añadirla aquí.")),
         h("label",{},personalization," Personalizar la limpieza rápida con mis decisiones"),
-        note(quick.trained?"Aprendizaje local · "+fmt(quick.trained)+" decisiones usadas.":"Aprende desde 8 fotos conservadas y 8 descartadas con análisis visual."),
+        note(pref.personalize===false?"Aprendizaje desactivado":quick.trained?"Aprendizaje local · "+fmt(quick.trained)+" decisiones usadas.":"La calibración empieza con 8 fotos conservadas y 8 descartadas."),
+        quick.calibration.length?h("div",{class:"sf-tastes"},quick.calibration.map(({label,n,drop})=>
+          h("div",{},h("strong",{},label),h("span",{},fmt(drop)+" de "+fmt(n)+" descartadas"),
+            h("progress",{max:n,value:drop,"aria-label":"Descartes · "+label})))):null,
         row(apply,message),restored.size?row(note("Se apartan las últimas "+fmt(restored.size)+" restauraciones y sus miniaturas idénticas."),
           btn("Olvidar restauraciones",async()=>{
             if(live()&&confirm("¿Volver a permitir sugerencias de fotos restauradas?")){await chrome.storage.local.remove(SwipeInsights.key(scope,"restored"));home();}
@@ -730,7 +918,10 @@ const SwipeCenter = (() => {
       const state=options.state;
       const sets=state?duplicateSets(state):null;
       const prefilter=state&&SwipeFilters.matcher(ctx,saved).test(prefs);
-      const tab=state&&(options.tab||["near","exact","visual","video"].find(name=>sets[name].some(g=>g.filter(prefilter).length>1))||"near");
+      const tab=state&&(options.tab||["near","exact","visual","video"].find(name=>sets[name].some(g=>filteredGroup(g,prefilter,name).length>1))||"near");
+      const bookmarkKey=dup&&SwipeInsights.key(scope,"resume:"+(tab||(burst?"burst":"page")));
+      let bookmark=bookmarkKey?(await chrome.storage.local.get(bookmarkKey).catch(()=>({})))[bookmarkKey]:null;
+      if(!live()||screen.firstElementChild!==previous)return;
       const sourceUnits = burst ? bursts : dup ? (sets?.[tab]||options.matches||groups) : grouped ? events.flatMap(g=>{
         const blocks=[];
         for(let i=0;i<g.items.length;i+=48)blocks.push({event:g,items:g.items.slice(i,i+48)});
@@ -751,12 +942,18 @@ const SwipeCenter = (() => {
       const from=h("input",{type:"date",class:"sf-input","aria-label":"Desde"});
       const to=h("input",{type:"date",class:"sf-input","aria-label":"Hasta"});
       const facets=SwipeFilters.facets({ctx,rows:allRows,saved,change:filter});
-      const fields=[q,omit,media,from,to];
+      const eyesClosed="Posibles ojos cerrados";
+      const clutter=h("select",{class:"sf-input","aria-label":"Motivo de revisión"},
+        h("option",{value:""},"Todos los motivos"),
+        allRows.some(i=>SwipeInsights.faceData(i)?.closed)?h("option",{value:eyesClosed},eyesClosed):null,
+        ...[...new Set(allRows.map(i=>SwipeInsights.evidence(i).type).filter(Boolean))].map(type=>h("option",{value:type},type)));
+      const fields=[q,omit,media,from,to,clutter];
       const clear=tool("clear","Limpiar",()=>{
-        memory.clear();q.value="";filter();q.focus();
+        memory.clear();q.value=clutter.value="";filter();q.focus();
       },"sf-quiet");
       const hideDocs=h("input",{type:"checkbox"}),documents=h("input",{type:"checkbox"});
       const details=filterPanel(media,from,to,omit,facets,hideDocs,documents,()=>clear.click());
+      if(clutter.options.length>1&&!dup)details.append(clutter);
       const memory=SwipeFilters.shared({h,btn,scope,panel:details,initial:prefs,facets,media,from,to,exclude:omit,hideDocs,documents,change:filter,local:options.local});
       documents.oninput=hideDocs.oninput=filter;
       let visualRanking=options.ranking||null,request=null;
@@ -802,11 +999,11 @@ const SwipeCenter = (() => {
         const invalid=from.valueAsNumber>to.valueAsNumber;
         const passes=matcher.test(memory.snapshot(),visualRanking?"":q.value);
         const pendingOnly=key==="daily"||key==="quick"||key==="smart";
-        const match=it=>!invalid&&decisions[it.id]!=="del"&&(!pendingOnly||!decisions[it.id])&&(!visualRanking||visualRanking.has(it.id))&&passes(it);
+        const match=it=>!invalid&&(!clutter.value||(clutter.value===eyesClosed?SwipeInsights.faceData(it)?.closed:SwipeInsights.evidence(it).type===clutter.value))&&decisions[it.id]!=="del"&&(!pendingOnly||!decisions[it.id])&&(!visualRanking||visualRanking.has(it.id))&&passes(it);
         const n=fields.slice(1).filter(el=>el.value).length+facets.size()+Number(hideDocs.checked||documents.checked)+Number(memory.blocked());
         const active=!!n||!!q.value;
         units=active||options.list||totalRows!==allRows.length?sourceUnits.map(unit=>{
-          const subset=(grouped?unit.items:unit).filter(match);
+          const subset=state?filteredGroup(unit,match,tab):(grouped?unit.items:unit).filter(match);
           return grouped?{...unit,items:subset}:subset;
         }).filter(unit=>grouped?unit.items.length:unit.length>(state?1:0)):sourceUnits;
         if(visualRanking){
@@ -833,17 +1030,52 @@ const SwipeCenter = (() => {
       };
       const snapshots=new Map();
       const pickFor=group=>SwipeInsights.best(group,locked,decisions)||SwipeInsights.best(group,locked,{});
-      const plan=(group,best)=>{
-        if(!snapshots.has(group))snapshots.set(group,new Map(group.map(it=>[it.id,choice(it.id)])));
-        SwipeBatch.suggest(group,best,snapshots.get(group),locked,assign);
+      // Filters rebuild arrays. Keep group undo keyed by the exact set of visible IDs.
+      const groupKey=group=>JSON.stringify(group.map(it=>it.id));
+      const remember=group=>{
+        const k=groupKey(group);
+        if(!snapshots.has(k))snapshots.set(k,new Map(group.map(it=>[it.id,choice(it.id)])));
+        return snapshots.get(k);
       };
-      let beforeAll=null,loaded=0;
+      const plan=(group,best)=>{
+        SwipeBatch.suggest(group,best,remember(group),locked,assign);
+      };
+      let beforeAll=null,beforeCut=null,loaded=0,keepCount=1,includeMoments=false;
+      const capture=()=>({draft:new Map(draft),snapshots:new Map(snapshots)});
+      function restoreDraft(previous){
+        draft.clear();snapshots.clear();
+        if(!previous)return;
+        for(const [k,v] of previous.draft)draft.set(k,v);
+        for(const [k,v] of previous.snapshots)snapshots.set(k,v);
+      }
+      const storeBookmark=value=>{
+        bookmark=value;
+        chrome.storage.local.set({[bookmarkKey]:value}).catch(()=>{
+          if(live()&&content.isConnected)searchState.textContent="No se pudo guardar el punto de revisión en Chrome.";
+        });
+      };
       const batch = grouped ? 2 : dup ? 12 : 48;
-      const touched = () => (dup?[...groups,...sourceUnits]:groups).filter(g => g.some(it => draft.has(it.id)));
+      function completeDiscards(){
+        // A group can occur in both the local index and the current tab.
+        const unique=new Map();
+        for(const group of dup?[...sourceUnits,...groups]:groups){
+          if(group.length<2||!group.some(it=>draft.has(it.id))||!group.every(it=>choice(it.id)==="del"))continue;
+          const key=JSON.stringify(group.map(it=>it.id).sort());
+          if(!unique.has(key))unique.set(key,group);
+        }
+        return [...unique.values()];
+      }
       const canLeave=()=>!draft.size||confirm("¿Salir sin guardar los cambios de esta revisión?");
       const leave=()=>{if(canLeave()){request?.abort();(options.returnTo||home)();}};
       const exit=()=>{if(canLeave())close();};
       const heading=head(title,leave,exit);
+      const analyzeFaces=()=>btn("Analizar rostros",()=>{
+        if(!canLeave())return;
+        const back={...options,state,tab,local:memory.local(),query:q.value,expanded:details.open,position:screen.scrollTop};
+        SwipeMedia.show({screen,items:visibleRows,scope,head,home:()=>review(key,back),
+          live,h,btn,note,block,row,sizedUrl,facesOnly:true});
+      },"sf-quiet sd-analyze-faces");
+      if(burst)heading.append(analyzeFaces());
       let updateTabs=()=>{};
       if(state){
         const buttons=new Map(),tabs=h("div",{class:"sd-tabs",role:"group","aria-label":"Grupos de duplicados"});
@@ -862,7 +1094,7 @@ const SwipeCenter = (() => {
         updateTabs=(collections=duplicateSets(state))=>{
           const passes=matcher.test(memory.snapshot(),visualRanking?"":q.value);
           for(const [name,count] of buttons){
-            const shown=collections[name].filter(group=>group.filter(i=>passes(i)&&(!visualRanking||visualRanking.has(i.id))).length>=2).length;
+            const shown=collections[name].filter(group=>filteredGroup(group,i=>passes(i)&&(!visualRanking||visualRanking.has(i.id)),name).length>=2).length;
             count.textContent=fmt(shown);
           }
         };
@@ -891,10 +1123,61 @@ const SwipeCenter = (() => {
           video:"La sugerencia se basa en la portada. Pulsa ▶ para comprobar el video y el audio en Google Fotos."
         };
         const extra=h("div",{class:"sd-summary"},note(help[tab]));
+        if(tab==="visual"||burst){
+          const amount=h("select",{class:"sf-input sd-mode","aria-label":"Copias a conservar"},
+            ...[1,2,3,5].map(n=>h("option",{value:n},"Conservar "+n)));
+          amount.onchange=()=>{keepCount=Number(amount.value);draw(true);};
+          extra.append(amount);
+          if(tab==="visual"){
+            const other=h("input",{type:"checkbox"});
+            other.onchange=()=>{includeMoments=other.checked;draw(true);};
+            extra.append(h("label",{},other," Incluir también fotos fuera de ráfagas"));
+          }
+        }
+        if(ignored.size)extra.append(btn("Restablecer grupos ocultos ("+ignored.size+")",async()=>{
+          if(!canLeave()||!confirm("¿Volver a mostrar los grupos que marcaste como distintos?"))return;
+          await chrome.storage.local.set({[SwipeDuplicates.ignoredKey(scope)]:[]});
+          previousSummary=null;initial={refreshDuplicates:true,tab};home(true);
+        },"sf-quiet"));
         if(tab==="video"){
           const total=items.filter(i=>i.video).length;
           extra.append(note(fmt(state.videos||0)+" de "+fmt(total)+" con escenas comparadas"),
             btn("Analizar videos",()=>{if(canLeave())SwipeMedia.show({screen,items,scope,head,home,live,h,btn,note,block,row,sizedUrl,videoOnly:true});},"sf-ai"));
+        }
+        if(tab==="visual"||tab==="near")extra.append(analyzeFaces());
+        if(tab==="near"||tab==="visual"){
+          const queued=btn("Verificar por lotes",async()=>{
+            if(!live()||!content.isConnected)return;
+            if(draft.size){message.textContent="Guarda o deshaz el borrador antes de verificar por lotes.";return;}
+            const list=units.filter(g=>g.length<=10&&g.some(it=>!state.proof.has(it.id))&&
+              g.every(it=>it.preview&&it.fp?.digest&&!(it.bytes>40*1024*1024)))
+              .sort((a,b)=>total(b)-total(a)).slice(0,10);
+            if(!list.length){message.textContent="Sin grupos pendientes de hasta 10 fotos y 40 MiB por archivo.";return;}
+            const n=list.flat().length;
+            if(!confirm("¿Verificar "+list.length+" grupos del filtro, empezando por los más pesados? Se descargarán temporalmente "+n+" fotos de Google, hasta 40 MiB por foto. Tus decisiones se conservan."))return;
+            const ctl=new AbortController();
+            const text=note(""),result=note(""),stop=btn("Detener",()=>dialog.close());
+            const bar=h("progress",{max:list.length,value:0,"aria-label":"Grupos comprobados"});
+            const dialog=h("dialog",{class:"sd-warning sd-check","aria-label":"Verificar por lotes"},h("h3",{},"Verificar por lotes"),text,bar,result,stop);
+            dialog.onclose=()=>{
+              ctl.abort();dialog.remove();
+              if(live()&&content.isConnected&&!draft.size)
+                review(key,{state,tab,local:memory.local(),query:q.value,expanded:details.open});
+            };
+            screen.append(dialog);dialog.showModal();
+            let ok=0;
+            for(const [i,group] of list.entries()){
+              if(!dialog.open||!live())return;
+              text.textContent="Grupo "+(i+1)+" de "+list.length;
+              if(await verify(group,result,queued,state,()=>{},ctl.signal))ok++;
+              bar.value=i+1;
+            }
+            text.textContent=ok+" de "+list.length+" grupos verificados";
+            result.className="sc-note";
+            result.textContent=(ok<list.length?"Revisa los pendientes manualmente. ":"")+"Las copias idénticas aparecen en Exactos.";
+            stop.textContent="Listo";
+          },"sf-ai sd-verify-queue");
+          extra.append(queued);
         }
         if(tab==="exact")extra.append(btn("Verificar en Casi idénticos",()=>changeTab("near"),"sf-ai"));
         if(state.error)message.textContent="Comparación de DigUp pendiente. Se muestran las huellas locales. Actualiza el panel y reintenta.";
@@ -936,16 +1219,91 @@ const SwipeCenter = (() => {
         const bulk=row(cancel,similarPick,tool("chosen","Conservar selección",()=>mark("keep")),
           tool("archive","Archivar selección",()=>mark("arch")),tool("bin","Marcar para papelera local",()=>mark("del"),"sf-send-picked"));
         const counter=tally.dataset.total;
-        const commit = btn("Guardar decisiones", async () => {
-          if (!draft.size || !active() || screen.inert) return;
+        function reviewDiscards(affected){
+          const kept=new Set();
+          const total=[...draft.values()].filter(v=>v==="del").length;
+          const n=affected.length;
+          const heading=h("h3",{},n===1?"¿Eliminar un grupo completo?":"¿Eliminar "+fmt(n)+" grupos completos?");
+          const message=note((n===1?"Marcaste todos los elementos de un grupo.":"Marcaste todos los elementos de estos grupos.")+
+            " Si continúas, se guardará el lote completo en la papelera local ("+fmt(total)+"). Google Fotos seguirá intacto.");
+          const cancel=btn("Cancelar",dismiss,"sf-quiet");
+          const proceed=btn("Eliminar igualmente",()=>{
+            if(!dialog.open||!active())return;
+            dismiss();
+            saveDraft();
+          },"sf-trash sd-proceed");
+          const inspect=btn("Revisar grupos",openReview,"sf-primary sd-inspect");
+          const actions=row(cancel,inspect,proceed);
+          const dialog=h("dialog",{class:"sd-warning","aria-label":heading.textContent},heading,message,actions);
+          function dismiss(){
+            dialog.close();
+            dialog.remove();
+          }
+          dialog.onclose=()=>dialog.remove();
+          content.append(dialog);
+          dialog.showModal();
+          inspect.focus();
+
+          function openReview(){
+            if(!dialog.open||!active())return;
+            heading.textContent=n===1?"Revisar grupo":"Revisar "+fmt(n)+" grupos";
+            dialog.setAttribute("aria-label",heading.textContent);
+            dialog.classList.add("sd-inspecting");
+            message.textContent="Toca los elementos que quieras conservar. Si eliminas igualmente, el lote completo ("+fmt(total)+") irá a la papelera local.";
+            const body=h("div",{class:"sd-scroll"});
+            const list=h("div",{class:"sd-list"});
+            const more=h("button",{class:"sf-btn sf-more"});
+            body.append(list,more);
+            actions.before(body);
+            const apply=btn("Aplicar cambios",()=>{
+              if(!dialog.open||!active()||!kept.size)return;
+              for(const id of kept)assign(id,"keep");
+              dismiss();
+              draw(true);
+            },"sf-primary sd-apply");
+            cancel.textContent="Volver al lote";
+            actions.replaceChildren(cancel,proceed);
+            const cells=new Map();
+            function toggle(id){
+              if(!dialog.open||!active())return;
+              if(kept.has(id))kept.delete(id);else kept.add(id);
+              for(const paint of cells.get(id))paint();
+              apply.textContent="Aplicar cambios ("+fmt(kept.size)+")";
+              actions.replaceChildren(cancel,kept.size?apply:proceed);
+            }
+            function tile(it){
+              const badge=h("span",{class:"sf-state"});
+              const button=h("button",{type:"button",onclick:()=>toggle(it.id)},
+                it.preview?h("img",{src:it.preview,loading:"lazy",alt:""}):h("span",{},"Sin miniatura"),badge);
+              const paint=()=>{
+                const keep=kept.has(it.id);
+                badge.textContent=keep?"Se conserva":"Eliminar";
+                button.className="sf-cell sf-st-"+(keep?"keep":"del");
+                button.setAttribute("aria-pressed",String(keep));
+                button.setAttribute("aria-label","Conservar "+(it.video?"video":"foto")+" · "+(it.date||"Sin fecha"));
+              };
+              if(!cells.has(it.id))cells.set(it.id,[]);
+              cells.get(it.id).push(paint);
+              paint();
+              return button;
+            }
+            SwipeBatch.feed(body,list,more,affected,group=>h("div",{class:"sd-set"},group.map(tile)),12);
+            list.querySelector("button")?.focus({preventScroll:true});
+          }
+        }
+        const commit=btn("Guardar decisiones",()=>{
+          if(!draft.size||!active()||screen.inert||content.querySelector(".sd-warning[open]"))return;
           const hidden=[...draft.keys()].filter(id=>!visibleIds.has(id)).length;
           if(hidden){
             status.textContent="Hay "+fmt(hidden)+" cambios fuera del filtro. Limpia los filtros para revisar y guardar.";
             return;
           }
-          if (touched().some(g => g.every(it => choice(it.id) === "del"))) {
-            status.textContent = "Deja al menos un elemento de cada grupo sin eliminar."; status.className = "sf-warn"; return;
-          }
+          const affected=completeDiscards();
+          if(affected.length)return reviewDiscards(affected);
+          saveDraft();
+        },"sf-primary");
+        async function saveDraft(){
+          if(!draft.size||!active()||screen.inert)return;
           commit.disabled = true;
           screen.inert=true;
           try {
@@ -956,29 +1314,37 @@ const SwipeCenter = (() => {
             await home();
           } catch (e) { status.textContent = e.message; commit.disabled = false; }
           finally { screen.inert=false; }
-        }, "sf-primary");
+        }
         const toolbar=h("div",{class:"sc-bulk"});
-        let refreshSuggestions;
+        let refreshSuggestions,resume;
         if(dup){
           // Work on the full filtered set, including cards not rendered yet.
           // Never replace a group's hand-edited draft with a suggestion.
-          const availableGroup=group=>group.length>1&&!snapshots.has(group)&&
+          const availableGroup=group=>group.length>keepCount&&!snapshots.has(groupKey(group))&&
+            (tab!=="visual"||includeMoments||SwipeInsights.moment(group)==="Posible ráfaga")&&
             !group.some(it=>draft.has(it.id)||ctx.marked[it.id])&&
             group.some(it=>!locked.has(it.id)&&!decisions[it.id]);
           const all=btn([icon("star"),"Conservar todas las sugeridas"],()=>{
             if(!active()||beforeAll)return;
             const eligible=units.filter(availableGroup);
             if(!eligible.length)return;
-            beforeAll={draft:new Map(draft),snapshots:new Map(snapshots)};
-            for(const group of eligible)plan(group,pickFor(group));
+            beforeAll=capture();beforeCut=null;
+            for(const group of eligible){
+              plan(group,pickFor(group));
+              if(keepCount>1)for(const it of SwipeInsights.orderCopies(group,locked,decisions).slice(0,keepCount))
+                if(!decisions[it.id])assign(it.id,"keep");
+            }
             draw(true);
           },"sf-ai sd-suggest");
           const undo=btn([icon("undo"),"Deshacer selección"],()=>{
             if(!active())return;
-            draft.clear();snapshots.clear();
-            if(beforeAll){
-              for(const [k,v] of beforeAll.draft)draft.set(k,v);
-              for(const [k,v] of beforeAll.snapshots)snapshots.set(k,v);
+            if(beforeCut){
+              restoreDraft(beforeCut);
+              beforeAll=beforeCut.beforeAll;
+              storeBookmark(beforeCut.bookmark||null);
+              beforeCut=null;
+            }else{
+              restoreDraft(beforeAll);
               beforeAll=null;
             }
             draw(true);
@@ -988,10 +1354,24 @@ const SwipeCenter = (() => {
           toolbar.setAttribute("role","group");
           toolbar.setAttribute("aria-label","Revisar sugerencias");
           toolbar.append(all,undo,commit);
+          const anchor=Array.isArray(bookmark)?units.findIndex(group=>group.some(it=>bookmark.includes(it.id))):-1;
+          if(anchor>=0){
+            resume=btn([icon("arrow"),"Retomar"],()=>{
+              if(!active())return;
+              if(grid.childElementCount<=anchor){
+                loaded=anchor+batch;
+                draw(true);
+              }
+              const target=content.querySelector(".sc-groups")?.children[anchor];
+              target?.scrollIntoView({block:"center"});
+              target?.querySelector(".sc-options")?.focus({preventScroll:true});
+            },"sf-ai sd-resume");
+            resume.title="Volver al grupo donde pausaste";
+          }
           refreshSuggestions=n=>{
             all.disabled=!!beforeAll||!units.some(availableGroup);
-            undo.disabled=!beforeAll&&!draft.size;
-            undo.title=beforeAll?"Recuperar el borrador anterior al lote":"Descartar los cambios sin guardar";
+            undo.disabled=!beforeCut&&!beforeAll&&!draft.size;
+            undo.title=beforeCut?"Recuperar la selección desde el corte":beforeAll?"Recuperar el borrador anterior al lote":"Descartar los cambios sin guardar";
             const saveOnly=draft.size>0&&!n;
             commit.className="sf-btn sd-save "+(saveOnly?"sf-primary":"sf-trash");
             commit.replaceChildren(icon(saveOnly?"check":"bin"),saveOnly?"Guardar decisiones":"A papelera local ("+fmt(n)+")");
@@ -1024,24 +1404,36 @@ const SwipeCenter = (() => {
           button.title=button.disabled?"Protegida o en revisión":on?"Desmarcar":"Seleccionar · Mayús + clic para un rango";
           button.setAttribute("aria-label",button.title+" · "+node.querySelector(".sf-cell").title);
         }
-        function card(it,recommended=false,chooseBest=null) {
-          const select = h("select", { class: "sf-input", "aria-label": "Decisión para " + (it.date || it.id) },
-            ...[["", "Sin decidir"], ["keep", "Conservar"], ["arch", "Archivar"], ["del", "Eliminar"]].map(([value, name]) => h("option", { value }, name)));
+        function card(it,recommended=false,chooseBest=null,actions=null) {
           const protectedPhoto=locked.has(it.id);
-          select.disabled=protectedPhoto;
-          select.value = choice(it.id) || "";
+          const choices=h("div",{class:"sd-decisions",role:"group","aria-label":"Decisión para "+(it.date||it.id)});
+          for(const [value,name,glyph] of [["","Sin decidir","minus"],["keep","Conservar","check"],["arch","Archivar","archive"],["del","Eliminar","bin"]]){
+            const option=btn(icon(glyph),()=>{
+              if(!active()||locked.has(it.id))return;
+              actions?.remember();
+              assign(it.id,value);
+              if(actions)actions.repaint();else paint();
+              refresh();
+            },"sd-choice");
+            option.title=name;option.setAttribute("aria-label",name);
+            option.dataset.value=value;
+            option.disabled=protectedPhoto;
+            choices.append(option);
+          }
           const badge=h("span",{class:"sf-state"});
           const caption=it.date||it.month||"Foto";
           const compact=!dup?h("button",{type:"button",class:"sf-cell",title:caption,
             onclick:e=>selection.toggle(it.id,e.shiftKey),"aria-label":"Seleccionar · "+caption},
             it.preview?h("img",{src:it.preview,loading:"lazy",alt:""}):h("span",{},"Sin miniatura"),
             it.video?h("span",{class:"sc-video"},icon("play")):null,badge):typeof chooseBest==="function"?h("button",{class:"sf-cell sc-tile",type:"button",
-            title:"Elegir como mejor · "+(it.date||"Sin fecha"),onclick:()=>chooseBest(it)},
+            title:"Elegir como mejor · Doble clic para conservar el grupo",
+            onclick:()=>chooseBest(it),ondblclick:()=>actions.keepAll()},
             it.preview?h("img",{src:it.preview,loading:"lazy",alt:""}):h("span",{},"Sin miniatura"),badge):null;
           function paint() {
-            select.dataset.choice = select.value;
+            const state=choice(it.id)||"";
+            choices.dataset.choice=state;
+            for(const button of choices.children)button.setAttribute("aria-pressed",String(button.dataset.value===state));
             if(!compact)return;
-            const state=select.value;
             if(!dup){
               compact.className="sf-cell sf-st-"+(state||"none");
               badge.textContent=protectedPhoto?"Protegida":({keep:"Conservar",arch:"Archivar",del:"Eliminar"})[state]||"";
@@ -1056,11 +1448,8 @@ const SwipeCenter = (() => {
             compact.setAttribute("aria-pressed",String(state==="keep"));
             badge.textContent=label;
           }
-          select.onchange = () => {
-            assign(it.id,select.value);
-            paint(); refresh();
-          };
           paint();
+          actions?.painters.push(paint);
           const link = h("a", { href: "https://photos.google.com" + accountPath + "/photo/" + encodeURIComponent(it.id),
             target: "_blank", rel: "noopener noreferrer", title: "Abrir en Google Fotos" },
             it.preview ? h("img", { src: it.preview, loading: "lazy", alt: it.video?"Abrir video en Google Fotos":"Abrir foto en Google Fotos" }) :
@@ -1073,13 +1462,26 @@ const SwipeCenter = (() => {
             recommended===true ? h("b",{class:"db-pick"},"★ Sugerida para conservar") : null,
             it.kind?h("small",{},SwipeInsights.kinds[it.kind]):null,
             it.flags?.length?h("small",{},it.flags.join(" · ")):null,
-            h("small", {}, [it.date || (it.month && titleOf(it.month)),it.video&&it.duration>0?it.duration.toFixed(1)+" s":null, it.frames ? it.frames+" escenas" : it.video && "Video",it.sound && "Audio",it.ocr && "Texto", it.bytes && fmtSize(it.bytes)].filter(Boolean).join(" · ") || "Sin fecha"),
+            h("small", {}, [it.date || (it.month && titleOf(it.month)),it.width&&it.height?it.width+" × "+it.height:null,it.video&&it.duration>0?it.duration.toFixed(1)+" s":null, it.frames ? it.frames+" escenas" : it.video && "Video",it.sound && "Audio",it.ocr && "Texto", it.bytes && fmtSize(it.bytes)].filter(Boolean).join(" · ") || "Sin fecha"),
             typeof chooseBest==="function" ? btn("Elegir como mejor",()=>chooseBest(it),"sf-ai") : null,
-            select, btn(protectedPhoto?"Quitar protección":"Proteger",async()=>{
-              if (draft.size) {status.textContent="Guarda tus decisiones antes de cambiar la protección.";return;}
-              if (!live()) return;
-              await toggleLock(it.id,it);
+            !dup?choices:null, btn(protectedPhoto?"Quitar protección":"Proteger",async()=>{
+              if(!active()||screen.inert)return;
+              if(draft.size&&!(dup&&protectedPhoto)){
+                status.textContent="Guarda tus decisiones antes de cambiar la protección.";return;
+              }
+              if(locked.has(it.id)!==protectedPhoto){
+                status.textContent="Cambió la protección en otra pestaña. Vuelve a abrir el panel.";return;
+              }
+              screen.inert=true;
+              try{await toggleLock(it.id,it);}
+              catch{status.textContent="No se pudo cambiar la protección. Revisa el panel.";return;}
+              finally{screen.inert=false;}
+              if(!active()||locked.has(it.id)===protectedPhoto)return;
               summarize();
+              if(dup&&draft.size){
+                draw(true);
+                return;
+              }
               if(key==="filtered")categories.filtered=original;
               if(options.list||!state&&!categories[key]?.length)return home();
               review(key,{...options,query:q.value,local:memory.local(),expanded:details.open});
@@ -1088,7 +1490,7 @@ const SwipeCenter = (() => {
             const play=it.video&&compact?h("a",{class:"sd-play",href:link.href,target:"_blank",rel:"noopener noreferrer",
               title:"Ver en Google Fotos","aria-label":"Ver video en Google Fotos · "+caption},
               icon("play"),it.duration>0?it.duration.toFixed(1)+" s":null):null;
-            return h("div",{class:"sc-photo"},compact,play,link,...controls.childNodes);
+            return h("div",{class:"sc-photo"},compact,play,link,choices,...controls.childNodes);
           }
           link.textContent="Abrir en Google Fotos ↗";
           const pick=h("button",{type:"button",class:"sf-pick",onclick:e=>selection.toggle(it.id,e.shiftKey)});
@@ -1115,28 +1517,90 @@ const SwipeCenter = (() => {
           const identical = group.every(it => it.fp?.digest === group[0].fp?.digest);
           const msg = note(tab==="exact"?"Archivos idénticos · SHA-256 verificado":tab==="video"?
             (group.every(i=>i.videoHash&&i.videoHash===group[0].videoHash)?"Misma copia de video":"Escenas y duración similares"):burst?"Tomas cercanas":identical ? "Miniaturas idénticas" : "Similares");
-          const verifyBtn = btn("Verificar archivos", () => verify(group, msg, verifyBtn,state,updateTabs));
+          const verifyBtn = btn("Verificar archivos", async () => {
+            if(await verify(group,msg,verifyBtn,state,updateTabs)&&active()){
+              const text=msg.textContent,cls=msg.className;
+              draw(true);
+              const card=content.querySelector(".sc-groups")?.children[number];
+              const fresh=card?.querySelector(".sc-info p");
+              if(fresh){fresh.textContent=text;fresh.className=cls;}
+              card?.querySelector(".sc-options")?.click();
+            }
+          });
           const pick=pickFor(group);
+          const describe=it=>[it.width&&it.height?it.width+" × "+it.height:"",it.bytes?fmtSize(it.bytes):""].filter(Boolean).join(" · ");
+          const reason=SwipeInsights.copyReason(group,pick,locked,decisions);
+          const detail=note("★ "+[reason,describe(pick)].filter(Boolean).join(" · "),"sc-explanation");
+          if(group.every(i=>i.preview&&!i.video))
+            detail.append(btn("Comparar",()=>comparePhotos(group,pick,describe,state?.proof),"sf-ai sd-zoom"));
+          if(group.length===2&&!burst&&tab!=="video"&&tab!=="exact"){
+            const label=SwipeDuplicates.relation(group[0],group[1],state?.proof);
+            msg.textContent=tab==="visual"?SwipeInsights.moment(group)+" · "+label:label;
+          }else if(tab==="visual")msg.textContent=SwipeInsights.moment(group);
+          if(SwipeInsights.faceData(pick)?.count)detail.append(h("small",{class:"sd-quality"},SwipeInsights.faceLabel(pick)));
+          if(state&&tab!=="exact"){
+            const hide=btn("No son duplicados",async()=>{
+              if(!active())return;
+              if(draft.size){status.textContent="Guarda o deshaz el borrador antes de ocultar un grupo.";return;}
+              const full=sourceUnits.find(g=>g.includes(group[0]));
+              if(!full||full.length!==group.length){status.textContent="Quita los filtros para ver el grupo completo.";return;}
+              const ignoredKey=SwipeDuplicates.ignoredKey(scope);
+              const saved=await chrome.storage.local.get(ignoredKey);
+              const next=new Set(saved[ignoredKey]||[]);
+              next.add(SwipeDuplicates.signature(group));
+              if(!active()||draft.size)return;
+              await chrome.storage.local.set({[ignoredKey]:[...next]});
+              ignored=next;previousSummary=null;
+              if(active()&&!draft.size)review(key,{state,tab,local:memory.local(),query:q.value,expanded:details.open});
+            },"sf-quiet sd-hide");
+            detail.append(hide);
+          }
           const cards=h("div",{class:"sc-photos"});
           const outcome=note("");
+          const k=groupKey(group);
           const revert=btn("Deshacer grupo",()=>{
-            for(const it of group)assign(it.id,snapshots.get(group).get(it.id)||"");
-            snapshots.delete(group);
+            const prior=snapshots.get(k);
+            if(!prior)return;
+            for(const it of group)assign(it.id,prior.get(it.id)||"");
+            snapshots.delete(k);
             repaint();refresh();
           },"sf-quiet");
           function repaint(){
-            cards.replaceChildren(...group.map(it=>card(it,it===pick,chooseBest)));
-            const before=snapshots.get(group);
+            // Preserve the actual button through both clicks so Chrome emits dblclick.
+            for(const paint of actions.painters)paint();
+            const before=snapshots.has(k);
             revert.hidden=!before;
             const n=group.filter(it=>choice(it.id)==="del").length;
             outcome.textContent=before?n+" de "+group.length+" para papelera local":"";
           }
           function chooseBest(best){
-            if(!live())return;
+            if(!active())return;
             plan(group,best);
             repaint();refresh();
           }
+          function keepAll(){
+            if(!active())return;
+            remember(group);
+            for(const it of group)assign(it.id,"keep");
+            repaint();refresh();
+          }
+          const actions={painters:[],remember:()=>remember(group),repaint,keepAll};
+          cards.append(...group.map(it=>card(it,it===pick,chooseBest,actions)));
           repaint();
+          const cut=btn([icon("sort"),"Desmarcar desde aquí"],()=>{
+            if(!active())return;
+            beforeCut={...capture(),beforeAll,bookmark};
+            const tail=new Set();
+            for(let i=number;i<units.length;i++)for(const it of units[i])tail.add(it.id);
+            for(const id of tail)draft.delete(id);
+            for(const [id,snapshot] of snapshots)if([...snapshot.keys()].some(item=>tail.has(item)))snapshots.delete(id);
+            storeBookmark(group.map(it=>it.id));
+            draw(true);
+            const info=content.querySelector(".sc-toolbar [aria-live]");
+            if(info)info.textContent=draft.size?"Desde aquí queda pendiente. Guarda los cambios anteriores.":"Punto de revisión marcado.";
+          },"sf-quiet sd-cut");
+          cut.title="Quitar todos los cambios sin guardar desde este grupo, incluido, hasta el final del filtro";
+          const keep=btn(group.length===2?"Conservar ambas":"Conservar todo el grupo",keepAll,"sf-keep sd-both");
           const details=btn("•••",()=>{
             const open=groupEl.classList.toggle("sc-expanded");
             details.title=open?"Vista compacta":"Detalles";
@@ -1147,8 +1611,8 @@ const SwipeCenter = (() => {
           details.title="Detalles";details.setAttribute("aria-label","Detalles");
           details.setAttribute("aria-expanded","false");
           const use=btn("Conservar sugerida",()=>chooseBest(pick),"sf-ai");
-          const groupEl=block(details,cards,h("div",{class:"sc-head sc-tile-actions"},use,revert),
-            h("div",{class:"sc-head sc-info"},msg,burst||tab==="exact"||tab==="video"?null:verifyBtn),outcome);
+          const groupEl=block(details,h("div",{class:"sc-head sc-tile-actions"},use,keep,revert,cut),cards,
+            h("div",{class:"sc-head sc-info"},msg,burst||tab==="exact"||tab==="video"?null:verifyBtn),detail,outcome);
           if(state&&tab==="near")groupEl.classList.add("sd-near");
           groupEl.classList.add("sc-compact");
           outcome.classList.add("sc-explanation");
@@ -1177,7 +1641,8 @@ const SwipeCenter = (() => {
             facets.recount(remaining);
             options.position=scroll;filter(pageSize,true);options.position=0;
             screen.scrollTop=scroll;
-          });
+            if(options.sessionClock)options.program.querySelector(".st-clock")?.replaceWith(options.sessionClock());
+          },null,options.sessionClock);
         },"sf-ai"):null;
         if(swipe){
           const pending=visibleRows.filter(i=>i.preview&&!ctx.marked[i.id]&&!locked.has(i.id)&&!decisions[i.id]).length;
@@ -1187,7 +1652,7 @@ const SwipeCenter = (() => {
         }
         content.replaceChildren(options.coverage?note(options.coverage):"",
           h("div", { class: "sc-head sc-toolbar sf-results-tools" },tally,status,
-          row(options.back?btn("← Volver a filtros",()=>{if(canLeave())options.back(memory.local());}):null,layout.order,dup?null:layout.columns,selection?bulk:null,selection?pickAll:null,swipe,dup?null:commit),toolbar), key === "chosen" ? block(h("details",{},h("summary",{},"Opcional · Abre el mes de origen"),note("También puedes marcar desde la búsqueda correspondiente."),
+          row(options.back?btn("← Volver a filtros",()=>{if(canLeave())options.back(memory.local());}):null,layout.order,dup?null:layout.columns,selection?bulk:null,selection?pickAll:null,swipe,dup?null:commit,resume),toolbar), key === "chosen" ? block(h("details",{},h("summary",{},"Opcional · Abre el mes de origen"),note("También puedes marcar desde la búsqueda correspondiente."),
             row(currentSummary ? btn("Resumen de esta búsqueda", currentSummary) : null,
               ...downloads.map(month => btn(titleOf(month), () => goMonth(month)))))) : "", grid,h("div",{class:"sf-results-bottom"},more));
         refresh(); screen.scrollTop = keepScroll;

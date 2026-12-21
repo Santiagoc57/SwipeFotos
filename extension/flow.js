@@ -2,7 +2,7 @@
 const SwipeFlow=(()=>{
   let generation=0;
   if(typeof chrome!=="undefined")chrome.storage?.onChanged?.addListener((changes,area)=>{
-    if(area==="local"&&Object.keys(changes).some(k=>/^swipefotos:v2:[^:]+:(digup:|weights$|alternateSizes$|global$|protected:|exclusions|group|sync$)/.test(k)))generation++;
+    if(area==="local"&&Object.keys(changes).some(k=>/^swipefotos:v2:[^:]+:(digup:|weights$|alternateSizes$|global$|decision:|protected:|exclusions|group|sync$)/.test(k)))generation++;
   });
   function inventory(scope,read){
     let memo=null,version=-1,since=0;

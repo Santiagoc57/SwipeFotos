@@ -10,7 +10,7 @@ assert.equal(groups("safe").near.length,0);
 assert.deepEqual(groups("normal").near,[[a,b]]);
 assert.deepEqual(groups("normal",[["a","b",9100]]).visual,[]);
 assert.deepEqual(groups("deep",[["a","b",9100]]).visual,[[a,b]]);
-assert.deepEqual(groups("deep",[["a","b",9410],["b","c",9410]]).visual,[[a,b]]);
+assert.deepEqual(groups("deep",[["a","b",9410],["b","c",9410]]).visual,[[b,a,c]]);
 for(const flag of ["unavailable","changedMedia","refreshPreview"]){
   assert.equal(groups("deep",pair,[a,{...b,[flag]:true}]).near.length,0);
 }
@@ -40,3 +40,9 @@ assert.equal(groups("safe",[],[v,w].map(i=>({...i,videoHash:"equal"}))).video.le
   assert.equal((await d.proofs("one",[{...a,fp:{digest:"changed"}}])).size,0);
   console.log("Sensitivity, account isolation, changed previews, non-transitive grouping, video duration and verified files OK");
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+const chain=groups("deep",[["a","b",9410],["b","c",9510],["c","e",9400]]).visual;
+assert.deepEqual(chain,[[b,c,a]]);
+assert.deepEqual(groups("deep",[["c","b",9510],["b","a",9410],["b","c",9510]]).visual,[[b,c,a]]);
+assert.equal(d.signature([c,b,a]),d.signature([b,c,a]));
+assert.notEqual(d.signature([a,b]),d.signature([a,{...b,fp:{digest:"new"}}]));
