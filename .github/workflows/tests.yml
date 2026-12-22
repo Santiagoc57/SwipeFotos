@@ -19,6 +19,7 @@ jobs:
             run: |
               for f in extension/*.js; do node --check "$f"; done
               for f in test/*.cjs; do node "$f"; done
+              python3 test/docs.py
               python3 test/assistant.py
               python3 test/ranking.py
               python3 test/eyes.py

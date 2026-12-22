@@ -1,0 +1,26 @@
+name: Feature request · Proponer una mejora
+description: Share a task you want to make easier. Describe la tarea que quieres simplificar.
+title: "[Idea] "
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use fictional examples. Usa ejemplos ficticios sin datos personales.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Current workflow · Qué intentas hacer
+      description: Where do you get stuck? ¿Qué parte te cuesta más?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Desired outcome · Resultado que buscas
+      description: Give one concrete example. Incluye un ejemplo y cómo comprobarías el resultado.
+    validations:
+      required: true
+  - type: textarea
+    id: choices
+    attributes:
+      label: Alternatives and safeguards · Alternativas y precauciones
+      description: What should still require confirmation? ¿Qué decisiones quieres seguir confirmando?

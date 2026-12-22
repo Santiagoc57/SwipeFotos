@@ -1,0 +1,43 @@
+name: Bug report · Reportar un error
+description: Describe a reproducible problem with synthetic or redacted examples.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Spanish is welcome. This issue is public. Omit private photos, links, IDs, keys, backups and vulnerability details.
+        Este informe es público. Evita fotos, enlaces personales, identificadores, credenciales, respaldos y detalles de vulnerabilidades.
+  - type: input
+    id: environment
+    attributes:
+      label: Swipe Fotos, Chrome and OS versions · Versiones y sistema
+      placeholder: "Swipe Fotos 3.x, Chrome …, macOS …"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area · Sección
+      options:
+        - Install or update / Instalación
+        - Swipe or search / Revisión y búsqueda
+        - Duplicates or filters / Duplicados y filtros
+        - Local bin or Google Photos / Papelera y lotes
+        - Mac helper or DigUp / Complemento
+        - Other / Otra
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · Pasos para reproducir
+      description: Use sample counts and labels. No need to rerun a transfer. Usa datos de prueba y evita repetir un traslado.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior · Resultado esperado y real
+      description: For batches, include the count shown, confirmed and pending, if known. Para lotes, indica las cantidades si las conoces.
+    validations:
+      required: true
