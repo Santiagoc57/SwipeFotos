@@ -64,6 +64,8 @@ Verified with desktop Chrome on macOS. Other operating systems are unverified. G
 
 ## Help and contributions
 
+Interested in using Swipe Fotos or building something together? [Get in touch on GitHub](https://github.com/Santiagoc57/SwipeFotos/issues/new?title=Contact%20%7C%20Swipe%20Fotos). Issues are public, so please leave out personal photos and account details.
+
 [Report a bug](https://github.com/Santiagoc57/SwipeFotos/issues/new?template=bug.yml) · [Suggest a feature](https://github.com/Santiagoc57/SwipeFotos/issues/new?template=feature.yml) · [Developer setup and first contribution](CONTRIBUTING.md)
 
 If this helped you sort your library, a GitHub star helps others find it. See [Santiagoc57’s other projects](https://github.com/Santiagoc57), including [LumaPhoto for Android](https://github.com/Santiagoc57/LumaPhoto).

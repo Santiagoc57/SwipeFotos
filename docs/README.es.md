@@ -64,6 +64,8 @@ Probado en Chrome de escritorio para macOS. Otros sistemas quedan sin verificar.
 
 ## Ayuda y contribuciones
 
+¿Te interesa Swipe Fotos o quieres que trabajemos juntos? [No dudes en contactarme por GitHub](https://github.com/Santiagoc57/SwipeFotos/issues/new?title=Contact%20%7C%20Swipe%20Fotos). Los mensajes son públicos. Evita incluir fotos personales o datos de tu cuenta.
+
 [Reportar un error](https://github.com/Santiagoc57/SwipeFotos/issues/new?template=bug.yml) · [Proponer una mejora](https://github.com/Santiagoc57/SwipeFotos/issues/new?template=feature.yml) · [Preparar el entorno y empezar a contribuir](../CONTRIBUTING.md)
 
 Si Swipe Fotos te ayudó a ordenar tu biblioteca, una estrella en GitHub puede ayudar a que otros lo descubran. Conoce [otros proyectos de Santiagoc57](https://github.com/Santiagoc57), como [LumaPhoto para Android](https://github.com/Santiagoc57/LumaPhoto).
